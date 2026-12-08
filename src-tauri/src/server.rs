@@ -799,6 +799,60 @@ async fn api_update_install(State(st): State<AppState>) -> Result<Response, ApiE
     Ok(json_no_store(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+struct OpenUrlBody {
+    url: String,
+}
+
+fn open_external_url(raw: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(raw.trim()).map_err(|_| "Некорректная ссылка".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+        return Err("Разрешены только http/https ссылки".to_string());
+    }
+    let url_str = parsed.as_str();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url_str])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url_str)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url_str)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        let _ = url_str;
+        Err("Открытие ссылок не поддерживается на этой ОС".to_string())
+    }
+}
+
+async fn api_open_url(Json(body): Json<OpenUrlBody>) -> Result<Response, ApiErr> {
+    open_external_url(&body.url).map_err(|e| ApiErr::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(json_no_store(json!({ "ok": true })))
+}
+
 pub async fn start_server(state: AppState) -> Result<u16, String> {
     let app = Router::new()
         .route("/", get(serve_index))
@@ -823,6 +877,7 @@ pub async fn start_server(state: AppState) -> Result<u16, String> {
         .route("/api/update", get(api_update_status))
         .route("/api/update/check", post(api_update_check))
         .route("/api/update/install", post(api_update_install))
+        .route("/api/open-url", post(api_open_url))
         .layer(middleware::from_fn(security_guard))
         .with_state(state);
 

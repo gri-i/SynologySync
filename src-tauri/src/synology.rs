@@ -162,6 +162,7 @@ impl HttpClients {
             .map_err(|e| SynoError::network(format!("HTTP client init error: {e}")))?;
         let insecure = Client::builder()
             .use_rustls_tls()
+            .no_proxy()
             .danger_accept_invalid_certs(true)
             .connect_timeout(Duration::from_secs(10))
             .build()

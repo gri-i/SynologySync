@@ -530,8 +530,15 @@ function renderUpdate(u) {
   }
 
   $('updErr').textContent = u.error || '';
-  $('updOpenGh').classList.toggle('hidden', !u.releaseUrl);
-  $('updOpenGh').onclick = () => u.releaseUrl && window.open(u.releaseUrl, '_blank');
+  const ghUrl = u.releaseUrl || 'https://github.com/gri-i/SynologySync/releases';
+  $('updOpenGh').classList.remove('hidden');
+  $('updOpenGh').onclick = async () => {
+    try {
+      await post('/api/open-url', { url: ghUrl });
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
   $('updCheckBtn').disabled = !!(u.checking || u.downloading || u.installing);
   $('updInstallBtn').classList.toggle('hidden', !u.available);
   $('updInstallBtn').disabled = !!(u.downloading || u.installing);

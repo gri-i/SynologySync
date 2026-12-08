@@ -92,6 +92,20 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn fmt_err_chain(err: &dyn std::error::Error) -> String {
+    let mut msg = err.to_string();
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !s.is_empty() && !msg.contains(&s) {
+            msg.push_str(": ");
+            msg.push_str(&s);
+        }
+        cur = src.source();
+    }
+    msg
+}
+
 fn parse_version(raw: &str) -> Option<(u64, u64, u64, bool)> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     let (core, is_pre) = match trimmed.split_once('-') {
@@ -223,7 +237,7 @@ impl UpdateManager {
             .timeout(Duration::from_secs(20))
             .send()
             .await
-            .map_err(|e| format!("Не удалось проверить обновления: {e}"))?;
+            .map_err(|e| format!("Не удалось проверить обновления: {}", fmt_err_chain(&e)))?;
 
         if !resp.status().is_success() {
             return Err(format!("GitHub API вернул статус {}", resp.status()));
@@ -360,7 +374,7 @@ impl UpdateManager {
             .timeout(Duration::from_secs(300))
             .send()
             .await
-            .map_err(|e| format!("Ошибка загрузки обновления: {e}"))?;
+            .map_err(|e| format!("Ошибка загрузки обновления: {}", fmt_err_chain(&e)))?;
 
         if !resp.status().is_success() {
             return Err(format!("Сервер вернул статус {}", resp.status()));
@@ -380,7 +394,8 @@ impl UpdateManager {
         let mut downloaded: u64 = 0;
         let mut stream = resp.bytes_stream();
         while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res.map_err(|e| format!("Ошибка скачивания: {e}"))?;
+            let chunk = chunk_res
+                .map_err(|e| format!("Ошибка скачивания: {}", fmt_err_chain(&e)))?;
             file.write_all(&chunk)
                 .await
                 .map_err(|e| format!("Ошибка записи на диск: {e}"))?;
@@ -440,20 +455,44 @@ fn launch_installer(installer_path: &Path) -> Result<bool, String> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
     let current_exe = std::env::current_exe()
-        .ok()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| {
+        .map(|p| {
+            let s = p.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        })
+        .unwrap_or_else(|_| {
             let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
             format!(r"{local}\NAS Drive\NAS Drive.exe")
         });
 
-    let installer = installer_path.to_string_lossy();
-    let script = format!(
-        "ping -n 3 127.0.0.1 >nul & \"{installer}\" /S & start \"\" \"{current_exe}\""
+    let installer_str = {
+        let s = installer_path.to_string_lossy();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    };
+    let pid = std::process::id().to_string();
+
+    let ps_cmd = concat!(
+        "Wait-Process -Id ([int]$env:NAS_UPD_PID) -Timeout 15 -ErrorAction SilentlyContinue; ",
+        "Start-Sleep -Milliseconds 500; ",
+        "$p = Start-Process -FilePath $env:NAS_UPD_INSTALLER -ArgumentList '/S' -Wait -PassThru; ",
+        "if ($p -and $p.ExitCode -eq 0) { ",
+        "Remove-Item -LiteralPath $env:NAS_UPD_INSTALLER -Force -ErrorAction SilentlyContinue; ",
+        "$exe = if (Test-Path -LiteralPath $env:NAS_UPD_EXE) { $env:NAS_UPD_EXE } else { Join-Path $env:LOCALAPPDATA 'NAS Drive\\NAS Drive.exe' }; ",
+        "if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe } ",
+        "}"
     );
 
-    std::process::Command::new("cmd")
-        .args(["/C", &script])
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            ps_cmd,
+        ])
+        .env("NAS_UPD_PID", &pid)
+        .env("NAS_UPD_INSTALLER", &installer_str)
+        .env("NAS_UPD_EXE", &current_exe)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Не удалось запустить установщик: {e}"))?;
