@@ -5,17 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NAS Drive</title>
 <style>
-:root{--bg:#f6f7f9;--panel:#fff;--text:#1c2330;--muted:#6b7686;--border:#e3e6ec;--accent:#2563eb;--accent-fg:#fff;--hover:#f0f3f8;--danger:#d92d20}
-@media(prefers-color-scheme:dark){:root{--bg:#12151b;--panel:#1a1e26;--text:#e6e9ef;--muted:#8b95a5;--border:#2a303b;--accent:#3b82f6;--hover:#222834;--danger:#f04438}}
+:root{--bg:#f6f7f9;--panel:#fff;--text:#1c2330;--muted:#6b7686;--border:#e3e6ec;--accent:#2563eb;--accent-hover:#1d4ed8;--accent-fg:#fff;--hover:#f0f3f8;--danger:#d92d20}
+@media(prefers-color-scheme:dark){:root{--bg:#12151b;--panel:#1a1e26;--text:#e6e9ef;--muted:#8b95a5;--border:#2a303b;--accent:#3b82f6;--accent-hover:#2563eb;--hover:#222834;--danger:#f04438}}
 *{box-sizing:border-box}
-body{margin:0;font:14px/1.45 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}
+html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+body{font:14px/1.45 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}
 button,input{font:inherit;color:inherit}
 button{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:7px 12px;cursor:pointer}
-button:hover{background:var(--hover)}
+button:hover:not(:disabled){background:var(--hover)}
+button:disabled{opacity:.55;cursor:default}
 button.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
-button.primary:hover{filter:brightness(1.08)}
-button.icon{padding:4px 8px;border-color:transparent;background:transparent}
-button.icon:hover{background:var(--hover)}
+button.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+button.icon{width:28px;height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-color:transparent;background:transparent;line-height:1;vertical-align:middle}
+button.icon:hover:not(:disabled){background:var(--hover)}
 button.danger{color:var(--danger)}
 select{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;width:100%;font:inherit;color:inherit}
 #syncDlg{width:min(720px,94vw)}
@@ -32,34 +34,42 @@ select{background:var(--panel);border:1px solid var(--border);border-radius:8px;
 input{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;width:100%}
 input:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .hidden{display:none!important}
-#login{max-width:360px;margin:12vh auto;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:28px}
+#login{max-width:360px;margin:min(12vh,48px) auto;max-height:calc(100vh - 32px);overflow-y:auto;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:28px}
 #login h1{margin:0 0 4px;font-size:20px}
 #login p{margin:0 0 18px;color:var(--muted)}
 #login label{display:block;margin:12px 0 4px;color:var(--muted);font-size:12px}
 #login button{width:100%;margin-top:18px;padding:10px}
 .err{color:var(--danger);margin-top:12px;min-height:1em}
-header{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:5}
-header .brand{font-weight:600}
-header .grow{flex:1}
-header .who{color:var(--muted);font-size:12px}
+#app{height:100vh;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--border);flex-shrink:0;min-height:56px}
+header .brand{font-weight:600;white-space:nowrap;flex-shrink:0}
+header .grow{flex:1;min-width:140px}
+header .who{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:200px}
+header button{white-space:nowrap;flex-shrink:0}
 #search{max-width:320px}
-main{max-width:1100px;margin:0 auto;padding:16px 18px 60px}
-.bar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
-.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;flex:1;min-width:200px}
+main{flex:1;min-height:0;width:100%;max-width:1100px;margin:0 auto;padding:16px 18px 18px;display:flex;flex-direction:column;overflow:hidden}
+.bar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-shrink:0;min-height:36px}
+.bar button{white-space:nowrap;flex-shrink:0}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;flex:1;min-width:0}
 .crumbs a{color:var(--accent);cursor:pointer;padding:2px 6px;border-radius:6px}
 .crumbs a:hover{background:var(--hover)}
 .crumbs span.sep{color:var(--muted)}
 .crumbs b{padding:2px 6px}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden}
-table{width:100%;border-collapse:collapse}
-th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:9px 14px;border-bottom:1px solid var(--border)}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;display:flex;flex-direction:column;flex:0 1 auto;min-height:0;overflow:hidden}
+.table-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;overscroll-behavior:contain}
+table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}
+thead th{position:sticky;top:0;z-index:2;background:var(--panel);text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:9px 14px;border-bottom:1px solid var(--border);user-select:none}
 td{padding:8px 14px;border-bottom:1px solid var(--border);vertical-align:middle}
-tr:last-child td{border-bottom:0}
+tbody tr:last-child td{border-bottom:0}
 tbody tr:hover{background:var(--hover)}
-td.name{display:flex;align-items:center;gap:10px;cursor:pointer;word-break:break-all}
-td.name .ic{font-size:18px;width:22px;text-align:center}
-td.num,th.num{text-align:right;white-space:nowrap;color:var(--muted)}
-td.act{text-align:right;white-space:nowrap}
+td.name{cursor:pointer}
+.name-in{display:flex;align-items:center;gap:10px;min-width:0}
+.name-in .ic{font-size:18px;width:22px;height:22px;line-height:22px;flex-shrink:0;text-align:center}
+.name-txt{flex:1;min-width:0}
+.name-txt .nm,.name-txt .sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.name-txt .sub{color:var(--muted);font-size:12px}
+td.num,th.num{text-align:right;white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
+td.act,th.act{text-align:right;white-space:nowrap}
 .empty,.loading{padding:40px;text-align:center;color:var(--muted)}
 .drop{outline:2px dashed var(--accent);outline-offset:-6px;background:var(--hover)}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:9px 16px;border-radius:10px;opacity:0;transition:.25s;pointer-events:none;z-index:50;max-width:80vw}
@@ -110,11 +120,19 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
       <input type="file" id="fileInput" multiple class="hidden">
     </div>
     <div class="card">
-      <table>
-        <thead><tr><th>Имя</th><th class="num">Размер</th><th class="num">Изменён</th><th></th></tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <div id="state" class="loading hidden"></div>
+      <div class="table-scroll">
+        <table>
+          <colgroup>
+            <col>
+            <col style="width:110px">
+            <col style="width:155px">
+            <col style="width:92px">
+          </colgroup>
+          <thead><tr><th>Имя</th><th class="num">Размер</th><th class="num">Изменён</th><th class="act"></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="state" class="loading hidden"></div>
+      </div>
     </div>
   </main>
 </div>
@@ -257,7 +275,7 @@ function renderRows(files) {
   $('state').className = 'empty' + (files.length ? ' hidden' : '');
   for (const f of files) {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td class="name"><span class="ic">${icon(f)}</span><span>${esc(f.name)}${mode === 'search' ? `<div style="color:var(--muted);font-size:12px">${esc(f.path)}</div>` : ''}</span></td>
+    tr.innerHTML = `<td class="name"><div class="name-in"><span class="ic">${icon(f)}</span><div class="name-txt"><div class="nm" title="${esc(f.name)}">${esc(f.name)}</div>${mode === 'search' ? `<div class="sub" title="${esc(f.path)}">${esc(f.path)}</div>` : ''}</div></div></td>
       <td class="num">${f.isdir ? '' : fmtSize(f.size)}</td><td class="num">${fmtDate(f.mtime)}</td>
       <td class="act"><button class="icon" data-a="dl" title="Скачать${f.isdir ? ' (zip)' : ''}">⬇</button><button class="icon" data-a="sh" title="Ссылка для доступа">🔗</button></td>`;
     tr.querySelector('.name').onclick = () => {
