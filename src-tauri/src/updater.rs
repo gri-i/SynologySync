@@ -394,7 +394,11 @@ impl UpdateManager {
             .map_err(|e| format!("Ошибка сброса файла на диск: {e}"))?;
         drop(file);
 
-        let digest_hex = format!("{:x}", hasher.finalize());
+        let digest_hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         if let Some(expected) = expected_sha {
             if !digest_hex.eq_ignore_ascii_case(&expected) {
                 let _ = tokio::fs::remove_file(&part_path).await;
