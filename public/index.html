@@ -100,6 +100,7 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
     <span class="who" id="who"></span>
     <button id="syncBtn">🔄 Синхронизация</button>
     <button id="linksBtn">🔗 Ссылки</button>
+    <button id="updBtn" title="Проверить обновления">v…</button>
     <button id="logoutBtn">Выйти</button>
   </header>
   <main id="drop">
@@ -162,6 +163,23 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
   <div id="pickPath" style="color:var(--muted);word-break:break-all"></div>
   <div id="pickList"></div>
   <div class="row"><button id="pickCancel">Отмена</button><button class="primary" id="pickOk">Выбрать эту папку</button></div>
+</dialog>
+
+<dialog id="updDlg">
+  <h2>Обновление NAS Drive</h2>
+  <div id="updInfo" style="margin-bottom:8px"></div>
+  <pre id="updNotes" class="hidden" style="white-space:pre-wrap;font:inherit;font-size:12px;color:var(--muted);max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0"></pre>
+  <div id="updProgBox" class="hidden" style="margin-top:8px">
+    <div id="updProgText" style="font-size:12px;color:var(--muted)"></div>
+    <div class="bar2"><i id="updProgBar"></i></div>
+  </div>
+  <div id="updErr" class="err" style="margin-top:8px"></div>
+  <div class="row">
+    <button id="updClose">Закрыть</button>
+    <button id="updOpenGh" class="hidden">GitHub</button>
+    <button id="updCheckBtn">Проверить</button>
+    <button id="updInstallBtn" class="primary hidden">Скачать и установить</button>
+  </div>
 </dialog>
 
 <div id="toast"></div>
@@ -444,10 +462,117 @@ $('loginForm').onsubmit = async (e) => {
 };
 $('logoutBtn').onclick = async () => { await post('/api/logout'); showLogin(); };
 
+// --- updates
+let updPoll = null;
+function renderUpdate(u) {
+  if (!u) return;
+  const btn = $('updBtn');
+  if (u.available && u.latestVersion) {
+    btn.textContent = `⬆ v${u.latestVersion}`;
+    btn.classList.add('primary');
+    btn.title = `Доступно обновление v${u.latestVersion}`;
+  } else {
+    btn.textContent = `v${u.currentVersion || ''}`;
+    btn.classList.remove('primary');
+    btn.title = 'Проверить обновления';
+  }
+  const info = $('updInfo');
+  if (u.checking) {
+    info.textContent = `Текущая версия: v${u.currentVersion}. Проверяю GitHub Releases…`;
+  } else if (u.available) {
+    const sz = u.assetSize ? ` (${fmtSize(u.assetSize)})` : '';
+    info.innerHTML = `Текущая версия: <b>v${esc(u.currentVersion)}</b> → Доступна <b>v${esc(u.latestVersion)}</b>${esc(sz)}`;
+  } else if (u.latestVersion) {
+    info.innerHTML = `У вас актуальная версия <b>v${esc(u.currentVersion)}</b> (последний релиз: v${esc(u.latestVersion)}).`;
+  } else {
+    info.textContent = `Текущая версия: v${u.currentVersion}`;
+  }
+
+  const notes = $('updNotes');
+  if (u.available && u.releaseNotes) {
+    notes.textContent = u.releaseNotes.trim();
+    notes.classList.remove('hidden');
+  } else {
+    notes.classList.add('hidden');
+  }
+
+  const progBox = $('updProgBox');
+  if (u.downloading || u.installing) {
+    progBox.classList.remove('hidden');
+    if (u.installing) {
+      $('updProgText').textContent = 'Запуск установщика… Приложение сейчас перезапустится.';
+      $('updProgBar').style.width = '100%';
+    } else {
+      const pct = u.total ? Math.min(100, Math.round((u.downloaded / u.total) * 100)) : 0;
+      $('updProgText').textContent = `Скачивание: ${fmtSize(u.downloaded)}${u.total ? ' / ' + fmtSize(u.total) + ' (' + pct + '%)' : ''}`;
+      $('updProgBar').style.width = pct + '%';
+    }
+  } else {
+    progBox.classList.add('hidden');
+  }
+
+  $('updErr').textContent = u.error || '';
+  $('updOpenGh').classList.toggle('hidden', !u.releaseUrl);
+  $('updOpenGh').onclick = () => u.releaseUrl && window.open(u.releaseUrl, '_blank');
+  $('updCheckBtn').disabled = !!(u.checking || u.downloading || u.installing);
+  $('updInstallBtn').classList.toggle('hidden', !u.available);
+  $('updInstallBtn').disabled = !!(u.downloading || u.installing);
+}
+
+async function refreshUpdate() {
+  try {
+    const u = await api('/api/update');
+    renderUpdate(u);
+    if (!u.downloading && !u.installing && updPoll) {
+      clearInterval(updPoll); updPoll = null;
+    }
+    return u;
+  } catch { return null; }
+}
+
+async function checkUpdatesNow() {
+  try {
+    $('updCheckBtn').disabled = true;
+    const u = await post('/api/update/check');
+    renderUpdate(u);
+    return u;
+  } catch (e) {
+    $('updErr').textContent = e.message;
+    toast(e.message, true);
+    return null;
+  } finally {
+    $('updCheckBtn').disabled = false;
+  }
+}
+
+window.openUpdateDialog = async (runCheck) => {
+  if (!$('updDlg').open) $('updDlg').showModal();
+  await refreshUpdate();
+  if (runCheck) await checkUpdatesNow();
+};
+
+$('updBtn').onclick = () => window.openUpdateDialog(true);
+$('updClose').onclick = () => $('updDlg').close();
+$('updCheckBtn').onclick = () => checkUpdatesNow();
+$('updInstallBtn').onclick = async () => {
+  try {
+    await post('/api/update/install');
+    await refreshUpdate();
+    clearInterval(updPoll);
+    updPoll = setInterval(refreshUpdate, 500);
+  } catch (e) {
+    $('updErr').textContent = e.message;
+    toast(e.message, true);
+  }
+};
+$('updDlg').addEventListener('close', () => { clearInterval(updPoll); updPoll = null; });
+
 (async () => {
   const s = await api('/api/status');
   $('qcId').value = s.qcId || ''; $('user').value = s.user || '';
   if (s.loggedIn) { showApp(s); load('/home'); } else showLogin();
+  refreshUpdate();
+  setTimeout(refreshUpdate, 6000);
 })();
 </script>
 </body>

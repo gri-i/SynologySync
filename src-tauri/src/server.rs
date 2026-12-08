@@ -4,6 +4,7 @@ use crate::synology::{
     norm_file, remove_session_file, resolve_quick_connect, save_session_file, FileEntry,
     SessionData, SessionManager, SynoError, SynologyClient,
 };
+use crate::updater::UpdateManager;
 use axum::{
     body::Body,
     extract::{Query, Request, State},
@@ -28,6 +29,8 @@ const INDEX_HTML: &str = include_str!("../../public/index.html");
 pub struct AppState {
     pub session_mgr: SessionManager,
     pub sync_mgr: SyncManager,
+    pub update_mgr: UpdateManager,
+    pub app_handle: tauri::AppHandle,
     pub on_autostart_changed: Arc<dyn Fn(bool) + Send + Sync>,
 }
 
@@ -772,6 +775,30 @@ async fn api_autostart_set(
     })))
 }
 
+async fn api_update_status(State(st): State<AppState>) -> Response {
+    let status = st.update_mgr.status().await;
+    json_no_store(serde_json::to_value(status).unwrap_or_else(|_| json!({})))
+}
+
+async fn api_update_check(State(st): State<AppState>) -> Result<Response, ApiErr> {
+    let status = st
+        .update_mgr
+        .check()
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::BAD_GATEWAY, e))?;
+    Ok(json_no_store(
+        serde_json::to_value(status).unwrap_or_else(|_| json!({})),
+    ))
+}
+
+async fn api_update_install(State(st): State<AppState>) -> Result<Response, ApiErr> {
+    st.update_mgr
+        .start_download_and_install(st.app_handle.clone())
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(json_no_store(json!({ "ok": true })))
+}
+
 pub async fn start_server(state: AppState) -> Result<u16, String> {
     let app = Router::new()
         .route("/", get(serve_index))
@@ -793,6 +820,9 @@ pub async fn start_server(state: AppState) -> Result<u16, String> {
         .route("/api/sync/run", post(api_sync_run))
         .route("/api/sync/stop", post(api_sync_stop))
         .route("/api/autostart", get(api_autostart_get).post(api_autostart_set))
+        .route("/api/update", get(api_update_status))
+        .route("/api/update/check", post(api_update_check))
+        .route("/api/update/install", post(api_update_install))
         .layer(middleware::from_fn(security_guard))
         .with_state(state);
 

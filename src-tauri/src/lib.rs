@@ -2,10 +2,12 @@ mod autostart;
 mod server;
 mod sync;
 mod synology;
+mod updater;
 
 use crate::server::{start_server, AppState};
 use crate::sync::SyncManager;
 use crate::synology::{HttpClients, SessionManager};
+use crate::updater::UpdateManager;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -44,23 +46,49 @@ pub fn run() {
                 autostart::is_enabled(),
                 None::<&str>,
             )?;
+            let update_item = MenuItem::with_id(
+                app,
+                "check_update",
+                "Проверить обновления",
+                true,
+                None::<&str>,
+            )?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
-                &[&open_item, &sync_item, &autostart_item, &sep, &quit_item],
+                &[
+                    &open_item,
+                    &sync_item,
+                    &autostart_item,
+                    &update_item,
+                    &sep,
+                    &quit_item,
+                ],
             )?;
 
             let autostart_menu_ref = autostart_item.clone();
+            let update_menu_ref = update_item.clone();
+            let update_mgr = UpdateManager::init(Arc::new(move |ver| {
+                let text = match ver {
+                    Some(v) => format!("Обновить до v{v}"),
+                    None => "Проверить обновления".to_string(),
+                };
+                let _ = update_menu_ref.set_text(text);
+            }));
             let clients = HttpClients::new().map_err(|e| e.message)?;
 
+            let app_handle = app.handle().clone();
+            let update_mgr_srv = update_mgr.clone();
             let (port, sync_mgr, session_mgr) = tauri::async_runtime::block_on(async move {
                 let session_mgr = SessionManager::init(clients).await;
                 let sync_mgr = SyncManager::init(session_mgr.clone()).await;
                 let state = AppState {
                     session_mgr: session_mgr.clone(),
                     sync_mgr: sync_mgr.clone(),
+                    update_mgr: update_mgr_srv,
+                    app_handle,
                     on_autostart_changed: Arc::new(move |enabled| {
                         let _ = autostart_menu_ref.set_checked(enabled);
                     }),
@@ -72,6 +100,7 @@ pub fn run() {
             let sync_mgr_menu = sync_mgr.clone();
             let sess_mgr_menu = session_mgr.clone();
             let autostart_item_click = autostart_item.clone();
+            let update_mgr_menu = update_mgr.clone();
 
             let tray = TrayIconBuilder::with_id("main-tray")
                 .icon(tauri::include_image!("icons/icon.png"))
@@ -123,6 +152,16 @@ pub fn run() {
                             let _ = autostart_item_click.set_checked(autostart::is_enabled());
                         }
                     }
+                    "check_update" => {
+                        show_main_window(app);
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.eval("window.openUpdateDialog && window.openUpdateDialog(true)");
+                        }
+                        let um = update_mgr_menu.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = um.check().await;
+                        });
+                    }
                     "quit" => {
                         app.exit(0);
                     }
@@ -147,6 +186,16 @@ pub fn run() {
                         };
                         let _ = tray.set_tooltip(Some(tip));
                     }
+                }
+            });
+
+            // Check for GitHub release updates at startup and every 6 hours
+            let update_mgr_bg = update_mgr;
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                loop {
+                    let _ = update_mgr_bg.check().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
                 }
             });
 

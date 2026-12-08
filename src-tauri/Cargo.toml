@@ -1,6 +1,6 @@
 [package]
 name = "nas-drive"
-version = "1.1.0"
+version = "1.2.0"
 description = "Synology NAS Drive UI and folder sync over QuickConnect"
 edition = "2021"
 
@@ -15,6 +15,7 @@ percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
