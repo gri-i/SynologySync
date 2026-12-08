@@ -1,6 +1,5 @@
-bin/
-obj/
-publish/
-.vs/
-*.user
-*.suo
+src-tauri/target/
+src-tauri/gen/schemas/
+*.pdb
+.DS_Store
+Thumbs.db

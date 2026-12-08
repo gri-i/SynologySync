@@ -1,0 +1,171 @@
+mod autostart;
+mod server;
+mod sync;
+mod synology;
+
+use crate::server::{start_server, AppState};
+use crate::sync::SyncManager;
+use crate::synology::{HttpClients, SessionManager};
+use std::sync::Arc;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+pub fn run() {
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .setup(move |app| {
+            let open_item =
+                MenuItem::with_id(app, "open", "Открыть NAS Drive", true, None::<&str>)?;
+            let sync_item =
+                MenuItem::with_id(app, "sync_now", "Синхронизировать все", true, None::<&str>)?;
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                "autostart",
+                "Запускать с Windows",
+                true,
+                autostart::is_enabled(),
+                None::<&str>,
+            )?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+
+            let menu = Menu::with_items(
+                app,
+                &[&open_item, &sync_item, &autostart_item, &sep, &quit_item],
+            )?;
+
+            let autostart_menu_ref = autostart_item.clone();
+            let clients = HttpClients::new().map_err(|e| e.message)?;
+
+            let (port, sync_mgr, session_mgr) = tauri::async_runtime::block_on(async move {
+                let session_mgr = SessionManager::init(clients).await;
+                let sync_mgr = SyncManager::init(session_mgr.clone()).await;
+                let state = AppState {
+                    session_mgr: session_mgr.clone(),
+                    sync_mgr: sync_mgr.clone(),
+                    on_autostart_changed: Arc::new(move |enabled| {
+                        let _ = autostart_menu_ref.set_checked(enabled);
+                    }),
+                };
+                let port = start_server(state).await?;
+                Ok::<_, String>((port, sync_mgr, session_mgr))
+            })?;
+
+            let sync_mgr_menu = sync_mgr.clone();
+            let sess_mgr_menu = session_mgr.clone();
+            let autostart_item_click = autostart_item.clone();
+
+            let tray = TrayIconBuilder::with_id("main-tray")
+                .icon(tauri::include_image!("icons/icon.png"))
+                .tooltip("NAS Drive")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                })
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "open" => show_main_window(app),
+                    "sync_now" => {
+                        let sm = sync_mgr_menu.clone();
+                        let sess = sess_mgr_menu.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let logged_in = sess
+                                .session
+                                .read()
+                                .await
+                                .as_ref()
+                                .map(|s| !s.sid.is_empty())
+                                .unwrap_or(false);
+                            if !logged_in {
+                                return;
+                            }
+                            let ids: Vec<String> = sm
+                                .tasks
+                                .read()
+                                .await
+                                .iter()
+                                .filter(|t| t.enabled)
+                                .map(|t| t.id.clone())
+                                .collect();
+                            for id in ids {
+                                sm.queue_sync(&id).await;
+                            }
+                        });
+                    }
+                    "autostart" => {
+                        let target = !autostart::is_enabled();
+                        if autostart::set_enabled(target).is_ok() {
+                            let _ = autostart_item_click.set_checked(autostart::is_enabled());
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+
+            // Periodically update tray tooltip while syncing
+            let sync_mgr_tip = sync_mgr;
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3));
+                let mut last_syncing = false;
+                loop {
+                    ticker.tick().await;
+                    let running = sync_mgr_tip.is_any_running().await;
+                    if running != last_syncing {
+                        last_syncing = running;
+                        let tip = if running {
+                            "NAS Drive — Синхронизация…"
+                        } else {
+                            "NAS Drive"
+                        };
+                        let _ = tray.set_tooltip(Some(tip));
+                    }
+                }
+            });
+
+            let url: tauri::Url = format!("http://127.0.0.1:{port}/")
+                .parse()
+                .map_err(|e| format!("URL parse: {e}"))?;
+
+            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .title("NAS Drive")
+                .inner_size(1100.0, 760.0)
+                .min_inner_size(720.0, 500.0)
+                .visible(!start_minimized)
+                .build()?;
+
+            let win_clone = win.clone();
+            win.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = win_clone.hide();
+                }
+            });
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

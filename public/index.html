@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAS Drive</title>
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--text:#1c2330;--muted:#6b7686;--border:#e3e6ec;--accent:#2563eb;--accent-fg:#fff;--hover:#f0f3f8;--danger:#d92d20}
+@media(prefers-color-scheme:dark){:root{--bg:#12151b;--panel:#1a1e26;--text:#e6e9ef;--muted:#8b95a5;--border:#2a303b;--accent:#3b82f6;--hover:#222834;--danger:#f04438}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}
+button,input{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:7px 12px;cursor:pointer}
+button:hover{background:var(--hover)}
+button.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+button.primary:hover{filter:brightness(1.08)}
+button.icon{padding:4px 8px;border-color:transparent;background:transparent}
+button.icon:hover{background:var(--hover)}
+button.danger{color:var(--danger)}
+select{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;width:100%;font:inherit;color:inherit}
+#syncDlg{width:min(720px,94vw)}
+.task{border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:10px}
+.task .h{display:flex;gap:8px;align-items:center}.task .h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task .p{color:var(--muted);font-size:12px;word-break:break-all;margin-top:4px}
+.task .st{font-size:12px;margin-top:6px}.ok{color:#16a34a}.bad{color:var(--danger)}
+.bar2{height:4px;background:var(--border);border-radius:2px;margin-top:6px;overflow:hidden}.bar2 i{display:block;height:100%;background:var(--accent);width:0}
+.pick{display:flex;gap:6px}.pick input{flex:1}
+#pickList{max-height:300px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:10px}
+#pickList div{padding:7px 12px;cursor:pointer;border-bottom:1px solid var(--border)}#pickList div:hover{background:var(--hover)}
+.chk{display:flex;align-items:center;gap:8px;margin-top:12px}.chk input{width:auto}
+.hint{color:var(--muted);font-size:12px;margin-top:6px}
+input{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;width:100%}
+input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.hidden{display:none!important}
+#login{max-width:360px;margin:12vh auto;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:28px}
+#login h1{margin:0 0 4px;font-size:20px}
+#login p{margin:0 0 18px;color:var(--muted)}
+#login label{display:block;margin:12px 0 4px;color:var(--muted);font-size:12px}
+#login button{width:100%;margin-top:18px;padding:10px}
+.err{color:var(--danger);margin-top:12px;min-height:1em}
+header{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:5}
+header .brand{font-weight:600}
+header .grow{flex:1}
+header .who{color:var(--muted);font-size:12px}
+#search{max-width:320px}
+main{max-width:1100px;margin:0 auto;padding:16px 18px 60px}
+.bar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;flex:1;min-width:200px}
+.crumbs a{color:var(--accent);cursor:pointer;padding:2px 6px;border-radius:6px}
+.crumbs a:hover{background:var(--hover)}
+.crumbs span.sep{color:var(--muted)}
+.crumbs b{padding:2px 6px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:9px 14px;border-bottom:1px solid var(--border)}
+td{padding:8px 14px;border-bottom:1px solid var(--border);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--hover)}
+td.name{display:flex;align-items:center;gap:10px;cursor:pointer;word-break:break-all}
+td.name .ic{font-size:18px;width:22px;text-align:center}
+td.num,th.num{text-align:right;white-space:nowrap;color:var(--muted)}
+td.act{text-align:right;white-space:nowrap}
+.empty,.loading{padding:40px;text-align:center;color:var(--muted)}
+.drop{outline:2px dashed var(--accent);outline-offset:-6px;background:var(--hover)}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:9px 16px;border-radius:10px;opacity:0;transition:.25s;pointer-events:none;z-index:50;max-width:80vw}
+#toast.show{opacity:1}#toast.bad{background:var(--danger)}
+dialog{border:1px solid var(--border);border-radius:14px;background:var(--panel);color:var(--text);padding:22px;width:min(520px,92vw)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h2{margin:0 0 14px;font-size:17px}
+dialog label{display:block;margin:10px 0 4px;color:var(--muted);font-size:12px}
+dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
+.link{display:flex;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)}
+.link:last-child{border-bottom:0}
+.link .t{flex:1;min-width:0}
+.link .t div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.link .t .m{color:var(--muted);font-size:12px}
+#progress{height:3px;background:var(--accent);width:0;position:fixed;top:0;left:0;z-index:60;transition:width .2s}
+</style>
+</head>
+<body>
+<div id="progress"></div>
+
+<section id="login" class="hidden">
+  <h1>NAS Drive</h1>
+  <p>Вход через QuickConnect</p>
+  <form id="loginForm">
+    <label>QuickConnect ID</label><input id="qcId" autocomplete="off" placeholder="например DL-cloud">
+    <label>Логин DSM</label><input id="user" autocomplete="username">
+    <label>Пароль</label><input id="pass" type="password" autocomplete="current-password">
+    <div id="otpBox" class="hidden"><label>Код двухфакторной аутентификации</label><input id="otp" inputmode="numeric" autocomplete="one-time-code"></div>
+    <button class="primary" id="loginBtn">Войти</button>
+    <div class="err" id="loginErr"></div>
+  </form>
+</section>
+
+<div id="app" class="hidden">
+  <header>
+    <span class="brand">☁️ NAS Drive</span>
+    <form id="searchForm" class="grow"><input id="search" placeholder="Поиск в текущей папке…"></form>
+    <span class="who" id="who"></span>
+    <button id="syncBtn">🔄 Синхронизация</button>
+    <button id="linksBtn">🔗 Ссылки</button>
+    <button id="logoutBtn">Выйти</button>
+  </header>
+  <main id="drop">
+    <div class="bar">
+      <div class="crumbs" id="crumbs"></div>
+      <button id="upBtn" class="primary">⬆ Загрузить</button>
+      <input type="file" id="fileInput" multiple class="hidden">
+    </div>
+    <div class="card">
+      <table>
+        <thead><tr><th>Имя</th><th class="num">Размер</th><th class="num">Изменён</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="state" class="loading hidden"></div>
+    </div>
+  </main>
+</div>
+
+<dialog id="shareDlg">
+  <h2>Ссылка для доступа</h2>
+  <div id="sharePath" style="color:var(--muted);word-break:break-all"></div>
+  <label>Пароль (необязательно)</label><input id="sharePass" autocomplete="off">
+  <label>Действует до (необязательно)</label><input id="shareExp" type="date">
+  <div id="shareOut" class="hidden" style="margin-top:14px"><label>Готовая ссылка</label><input id="shareUrl" readonly></div>
+  <div class="row"><button id="shareClose">Закрыть</button><button id="shareCopy" class="hidden">Копировать</button><button id="shareGo" class="primary">Создать</button></div>
+</dialog>
+
+<dialog id="linksDlg">
+  <h2>Активные ссылки</h2>
+  <div id="linksList"></div>
+  <div class="row"><button onclick="linksDlg.close()">Закрыть</button></div>
+</dialog>
+
+<dialog id="syncDlg">
+  <h2>Синхронизация папок</h2>
+  <div id="syncList"></div>
+  <div class="chk hidden" id="autostartRow"><input type="checkbox" id="autostartChk"><label for="autostartChk" style="margin:0">Запускать вместе с Windows (в трее)</label></div>
+  <div class="hint">Синхронизация ничего не удаляет ни на ПК, ни на NAS. Работает в фоне, пока приложение запущено в трее.</div>
+  <div class="row"><button onclick="syncDlg.close()">Закрыть</button><button class="primary" id="syncAdd">+ Добавить папку</button></div>
+</dialog>
+
+<dialog id="editDlg">
+  <h2 id="editTitle">Новая синхронизация</h2>
+  <label>Название (необязательно)</label><input id="eName" autocomplete="off">
+  <label>Папка на компьютере</label><div class="pick"><input id="eLocal" placeholder="C:\Users\..."><button id="pickLocal">Выбрать…</button></div>
+  <label>Папка на NAS</label><div class="pick"><input id="eRemote" placeholder="/Obmen/Backup"><button id="pickRemote">Выбрать…</button></div>
+  <label>Режим</label>
+  <select id="eMode">
+    <option value="up">⬆ Только на NAS (резервная копия)</option>
+    <option value="down">⬇ Только с NAS на компьютер</option>
+    <option value="both">⇅ В обе стороны (побеждает более новый файл)</option>
+  </select>
+  <label>Автозапуск каждые N минут (0 — только вручную)</label><input id="eInt" type="number" min="0" max="1440" value="15">
+  <div class="chk"><input type="checkbox" id="eEn" checked><label for="eEn" style="margin:0">Включена</label></div>
+  <div class="row"><button id="editCancel">Отмена</button><button class="primary" id="editSave">Сохранить</button></div>
+</dialog>
+
+<dialog id="pickDlg">
+  <h2 id="pickTitle">Выберите папку</h2>
+  <div id="pickPath" style="color:var(--muted);word-break:break-all"></div>
+  <div id="pickList"></div>
+  <div class="row"><button id="pickCancel">Отмена</button><button class="primary" id="pickOk">Выбрать эту папку</button></div>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let cwd = '/';
+let mode = 'list'; // list | search
+
+const api = async (url, opts = {}) => {
+  const o = { ...opts, headers: { 'X-Requested-With': 'ui', ...(opts.headers || {}) } };
+  const r = await fetch(url, o);
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && !url.includes('/login')) {
+    showLogin();
+    $('loginErr').textContent = j.error || 'Требуется вход';
+    throw new Error(j.error || 'Требуется вход');
+  }
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+};
+const post = (url, body) => api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+
+let toastT;
+function toast(msg, bad) {
+  const t = $('toast'); t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toastT); toastT = setTimeout(() => t.className = '', 3500);
+}
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function fmtSize(b) {
+  if (b == null) return '';
+  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ']; let i = 0, v = +b;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i ? 1 : 0) + ' ' + u[i];
+}
+function fmtDate(t) { return t ? new Date(t * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : ''; }
+function icon(f) {
+  if (f.isdir) return '📁';
+  const e = (f.name.split('.').pop() || '').toLowerCase();
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg', 'bmp'].includes(e)) return '🖼️';
+  if (['mp4', 'mov', 'avi', 'mkv', 'webm'].includes(e)) return '🎞️';
+  if (['mp3', 'wav', 'flac', 'm4a'].includes(e)) return '🎵';
+  if (['pdf'].includes(e)) return '📕';
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(e)) return '🗜️';
+  if (['doc', 'docx', 'rtf', 'txt', 'md'].includes(e)) return '📄';
+  if (['xls', 'xlsx', 'csv'].includes(e)) return '📊';
+  return '📄';
+}
+
+function showLogin() { $('app').classList.add('hidden'); $('login').classList.remove('hidden'); }
+function showApp(s) {
+  $('login').classList.add('hidden'); $('app').classList.remove('hidden');
+  $('who').textContent = `${s.user} · ${s.route || ''}`;
+}
+
+function renderCrumbs() {
+  const c = $('crumbs');
+  if (mode === 'search') { c.innerHTML = `<a data-p="${esc(cwd)}">← Назад</a><span class="sep">/</span><b>Результаты поиска</b>`; }
+  else {
+    const parts = cwd.split('/').filter(Boolean);
+    let acc = '', html = parts.length ? `<a data-p="/">Все папки</a>` : `<b>Все папки</b>`;
+    parts.forEach((p, i) => { acc += '/' + p; html += `<span class="sep">/</span>` + (i === parts.length - 1 ? `<b>${esc(p)}</b>` : `<a data-p="${esc(acc)}">${esc(p)}</a>`); });
+    c.innerHTML = html;
+  }
+  c.querySelectorAll('a').forEach((a) => a.onclick = () => { mode = 'list'; $('search').value = ''; load(a.dataset.p); });
+  $('upBtn').disabled = cwd === '/' || mode === 'search';
+}
+
+function renderRows(files) {
+  const rows = $('rows');
+  files = [...files].sort((a, b) => (b.isdir - a.isdir) || a.name.localeCompare(b.name, 'ru', { numeric: true }));
+  rows.innerHTML = '';
+  $('state').classList.toggle('hidden', files.length > 0);
+  if (!files.length) $('state').textContent = mode === 'search' ? 'Ничего не найдено (папка должна быть в индексе DSM)' : 'Папка пуста';
+  $('state').className = 'empty' + (files.length ? ' hidden' : '');
+  for (const f of files) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td class="name"><span class="ic">${icon(f)}</span><span>${esc(f.name)}${mode === 'search' ? `<div style="color:var(--muted);font-size:12px">${esc(f.path)}</div>` : ''}</span></td>
+      <td class="num">${f.isdir ? '' : fmtSize(f.size)}</td><td class="num">${fmtDate(f.mtime)}</td>
+      <td class="act"><button class="icon" data-a="dl" title="Скачать${f.isdir ? ' (zip)' : ''}">⬇</button><button class="icon" data-a="sh" title="Ссылка для доступа">🔗</button></td>`;
+    tr.querySelector('.name').onclick = () => {
+      if (f.isdir) { mode = 'list'; $('search').value = ''; load(f.path); } else download(f);
+    };
+    tr.querySelector('[data-a=dl]').onclick = () => download(f);
+    tr.querySelector('[data-a=sh]').onclick = () => openShare(f);
+    rows.appendChild(tr);
+  }
+}
+
+async function load(p) {
+  cwd = p; mode = 'list'; renderCrumbs();
+  $('rows').innerHTML = ''; $('state').className = 'loading'; $('state').textContent = 'Загрузка…';
+  try {
+    const d = await api('/api/list?path=' + encodeURIComponent(p));
+    cwd = d.path; renderCrumbs(); renderRows(d.files);
+  } catch (e) { $('state').className = 'empty'; $('state').textContent = e.message; }
+}
+
+function download(f) {
+  const a = document.createElement('a');
+  a.href = `/api/download?path=${encodeURIComponent(f.path)}${f.isdir ? '&dir=1' : ''}`;
+  a.download = ''; document.body.appendChild(a); a.click(); a.remove();
+}
+
+// --- search
+$('searchForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $('search').value.trim();
+  if (!q) { if (mode === 'search') { mode = 'list'; load(cwd); } return; }
+  const folder = cwd === '/' ? '/home' : cwd;
+  mode = 'search'; renderCrumbs();
+  $('rows').innerHTML = ''; $('state').className = 'loading'; $('state').textContent = 'Поиск…';
+  try {
+    const d = await api(`/api/search?q=${encodeURIComponent(q)}&path=${encodeURIComponent(folder)}`);
+    renderRows(d.files);
+  } catch (err) { $('state').className = 'empty'; $('state').textContent = err.message; }
+};
+
+// --- upload
+function uploadOne(file, dir, onProg) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', `/api/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`);
+    x.setRequestHeader('X-Requested-With', 'ui');
+    x.upload.onprogress = (e) => e.lengthComputable && onProg(e.loaded / e.total);
+    x.onload = () => x.status < 300 ? resolve() : reject(new Error((JSON.parse(x.responseText || '{}').error) || 'Ошибка загрузки'));
+    x.onerror = () => reject(new Error('Сеть недоступна'));
+    x.send(file);
+  });
+}
+async function uploadFiles(files) {
+  if (cwd === '/') return toast('Откройте папку, чтобы загрузить файлы', true);
+  const list = [...files]; const bar = $('progress');
+  for (let i = 0; i < list.length; i++) {
+    try {
+      toast(`Загрузка ${i + 1}/${list.length}: ${list[i].name}`);
+      await uploadOne(list[i], cwd, (p) => bar.style.width = ((i + p) / list.length * 100) + '%');
+    } catch (e) { toast(`${list[i].name}: ${e.message}`, true); bar.style.width = '0'; return load(cwd); }
+  }
+  bar.style.width = '100%'; setTimeout(() => bar.style.width = '0', 400);
+  toast('Загружено: ' + list.length); load(cwd);
+}
+$('upBtn').onclick = () => $('fileInput').click();
+$('fileInput').onchange = (e) => { uploadFiles(e.target.files); e.target.value = ''; };
+const dz = $('drop');
+['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('drop'); }));
+['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('drop'); }));
+dz.addEventListener('drop', (e) => e.dataTransfer.files.length && uploadFiles(e.dataTransfer.files));
+
+// --- sharing
+let shareTarget = null;
+function openShare(f) {
+  shareTarget = f; $('sharePath').textContent = f.path;
+  $('sharePass').value = ''; $('shareExp').value = '';
+  $('shareOut').classList.add('hidden'); $('shareCopy').classList.add('hidden'); $('shareGo').classList.remove('hidden');
+  $('shareDlg').showModal();
+}
+$('shareClose').onclick = () => $('shareDlg').close();
+$('shareGo').onclick = async () => {
+  try {
+    const d = await post('/api/share', { path: shareTarget.path, password: $('sharePass').value, expire: $('shareExp').value });
+    const l = d.links[0]; if (!l) throw new Error('Ссылка не создана');
+    $('shareUrl').value = l.url; $('shareOut').classList.remove('hidden');
+    $('shareCopy').classList.remove('hidden'); $('shareGo').classList.add('hidden');
+  } catch (e) { toast(e.message, true); }
+};
+async function copy(text) { try { await navigator.clipboard.writeText(text); toast('Скопировано'); } catch { toast('Не удалось скопировать', true); } }
+$('shareCopy').onclick = () => copy($('shareUrl').value);
+
+$('linksBtn').onclick = async () => {
+  const box = $('linksList'); box.innerHTML = '<div class="loading">Загрузка…</div>'; $('linksDlg').showModal();
+  try {
+    const d = await api('/api/links');
+    box.innerHTML = d.links.length ? '' : '<div class="empty">Активных ссылок нет</div>';
+    for (const l of d.links) {
+      const el = document.createElement('div'); el.className = 'link';
+      el.innerHTML = `<div class="t"><div>${esc(l.name || l.path)}</div><div class="m">${esc(l.url)}</div></div><button data-a="c">Копировать</button><button data-a="d" class="danger">Удалить</button>`;
+      el.querySelector('[data-a=c]').onclick = () => copy(l.url);
+      el.querySelector('[data-a=d]').onclick = async () => { try { await post('/api/unshare', { id: l.id }); el.remove(); toast('Ссылка удалена'); } catch (e) { toast(e.message, true); } };
+      box.appendChild(el);
+    }
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+};
+
+// --- sync
+let syncT = null, editingId = null;
+const MODE_L = { up: '⬆ на NAS', down: '⬇ с NAS', both: '⇅ в обе стороны' };
+function ago(ts) { if (!ts) return 'ещё не запускалась'; const m = Math.round((Date.now() - ts) / 60000); return m < 1 ? 'только что' : m < 60 ? `${m} мин назад` : new Date(ts).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }); }
+async function renderSync() {
+  let d; try { d = await api('/api/sync'); } catch (e) { return; }
+  const box = $('syncList'); box.innerHTML = d.tasks.length ? '' : '<div class="empty">Пока нет папок для синхронизации</div>';
+  for (const t of d.tasks) {
+    const r = t.lastResult, el = document.createElement('div'); el.className = 'task';
+    let st;
+    if (t.running) st = `<span>${esc(t.phase)} ${t.total ? `${t.done}/${t.total}` : ''}</span><div class="hint">${esc(t.current || '')}</div><div class="bar2"><i style="width:${t.total ? t.done / t.total * 100 : 0}%"></i></div>`;
+    else if (t.queued) st = '<span>В очереди…</span>';
+    else if (r) st = r.message ? `<span class="bad">${esc(r.message)}</span>` : `<span class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✓' : '⚠'} ⬆${r.up} ⬇${r.down} · без изменений ${r.same}${r.conflicts ? ` · конфликтов ${r.conflicts}` : ''}${r.errors ? ` · ошибок ${r.errors}` : ''}</span> <span class="hint">${ago(t.lastRun)}</span>`;
+    else st = `<span class="hint">${ago(t.lastRun)}</span>`;
+    el.innerHTML = `<div class="h"><b>${esc(t.name)}</b><span class="hint">${MODE_L[t.mode]}${t.enabled && t.intervalMin ? ` · каждые ${t.intervalMin} мин` : ''}${t.enabled ? '' : ' · выключена'}</span></div>
+      <div class="p">💻 ${esc(t.local)}<br>☁️ ${esc(t.remote)}</div><div class="st">${st}</div>
+      <div style="margin-top:8px;display:flex;gap:6px;justify-content:flex-end">
+        ${t.running ? '<button data-a="stop">Остановить</button>' : '<button data-a="run">Синхронизировать</button>'}<button data-a="edit">Изменить</button><button data-a="del" class="danger">Удалить</button></div>`;
+    el.querySelector('[data-a=run]')?.addEventListener('click', async () => { try { await post('/api/sync/run', { id: t.id }); renderSync(); } catch (e) { toast(e.message, true); } });
+    el.querySelector('[data-a=stop]')?.addEventListener('click', async () => { await post('/api/sync/stop', { id: t.id }); });
+    el.querySelector('[data-a=edit]').onclick = () => openEdit(t);
+    el.querySelector('[data-a=del]').onclick = async () => { if (confirm(`Убрать «${t.name}» из синхронизации? Файлы не удаляются.`)) { await post('/api/sync/delete', { id: t.id }); renderSync(); } };
+    box.appendChild(el);
+  }
+}
+$('syncBtn').onclick = () => { $('syncDlg').showModal(); renderSync(); loadAutostart(); clearInterval(syncT); syncT = setInterval(renderSync, 2000); };
+async function loadAutostart() {
+  try {
+    const a = await api('/api/autostart');
+    if (a.supported) { $('autostartRow').classList.remove('hidden'); $('autostartChk').checked = !!a.enabled; }
+  } catch {}
+}
+$('autostartChk').onchange = async () => {
+  try {
+    const a = await post('/api/autostart', { enabled: $('autostartChk').checked });
+    $('autostartChk').checked = !!a.enabled;
+    toast(a.enabled ? 'Автозапуск включён' : 'Автозапуск выключен');
+  } catch (e) { toast(e.message, true); loadAutostart(); }
+};
+$('syncDlg').addEventListener('close', () => clearInterval(syncT));
+function openEdit(t) {
+  editingId = t?.id || null; $('editTitle').textContent = t ? 'Изменить синхронизацию' : 'Новая синхронизация';
+  $('eName').value = t?.name || ''; $('eLocal').value = t?.local || ''; $('eRemote').value = t?.remote || (cwd !== '/' ? cwd : '');
+  $('eMode').value = t?.mode || 'up'; $('eInt').value = t ? t.intervalMin : 15; $('eEn').checked = t ? t.enabled : true;
+  $('editDlg').showModal();
+}
+$('syncAdd').onclick = () => openEdit(null);
+$('editCancel').onclick = () => $('editDlg').close();
+$('editSave').onclick = async () => {
+  try {
+    await post('/api/sync/save', { id: editingId, name: $('eName').value, local: $('eLocal').value.trim(), remote: $('eRemote').value.trim(), mode: $('eMode').value, intervalMin: +$('eInt').value, enabled: $('eEn').checked });
+    $('editDlg').close(); renderSync();
+    toast('Сохранено');
+  } catch (e) { toast(e.message, true); }
+};
+// folder picker (kind: 'local' | 'remote')
+let pickKind, pickCur = '', pickTarget;
+async function pickLoad(p) {
+  const L = $('pickList'); L.innerHTML = '<div>Загрузка…</div>';
+  try {
+    let items, parent;
+    if (pickKind === 'local') {
+      const d = await api('/api/fs/list?path=' + encodeURIComponent(p)); pickCur = d.path; parent = d.parent;
+      items = d.dirs; $('pickPath').textContent = d.path || 'Мой компьютер';
+      if (!d.path && d.home) items = [{ name: '🏠 ' + d.home, path: d.home }, ...items];
+    } else {
+      const d = await api('/api/list?path=' + encodeURIComponent(p || '/')); pickCur = d.path === '/' ? '' : d.path;
+      parent = pickCur ? (pickCur.split('/').slice(0, -1).join('/') || '/') : null; if (parent === '/') parent = '';
+      items = d.files.filter((f) => f.isdir); $('pickPath').textContent = pickCur || 'Общие папки NAS';
+    }
+    L.innerHTML = '';
+    const add = (name, path) => { const e = document.createElement('div'); e.textContent = name; e.onclick = () => pickLoad(path); L.appendChild(e); };
+    if (pickCur) add('⬆ ..', parent ?? '');
+    items.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true })).forEach((f) => add((f.name.startsWith('🏠') ? '' : '📁 ') + f.name, f.path));
+    if (!items.length) L.insertAdjacentHTML('beforeend', '<div style="color:var(--muted);cursor:default">Вложенных папок нет</div>');
+  } catch (e) { L.innerHTML = `<div style="color:var(--danger)">${esc(e.message)}</div>`; }
+}
+function openPick(kind, target) {
+  pickKind = kind; pickTarget = target; $('pickTitle').textContent = kind === 'local' ? 'Папка на компьютере' : 'Папка на NAS';
+  $('pickDlg').showModal(); pickLoad(target.value || '');
+}
+$('pickLocal').onclick = () => openPick('local', $('eLocal'));
+$('pickRemote').onclick = () => openPick('remote', $('eRemote'));
+$('pickCancel').onclick = () => $('pickDlg').close();
+$('pickOk').onclick = () => { if (!pickCur) return toast('Откройте нужную папку', true); pickTarget.value = pickCur; $('pickDlg').close(); };
+
+// --- auth
+$('loginForm').onsubmit = async (e) => {
+  e.preventDefault(); $('loginErr').textContent = ''; $('loginBtn').disabled = true; $('loginBtn').textContent = 'Подключаюсь…';
+  try {
+    const d = await post('/api/login', { qcId: $('qcId').value, user: $('user').value, pass: $('pass').value, otp: $('otp').value });
+    if (d.needOtp) { $('otpBox').classList.remove('hidden'); $('otp').focus(); $('loginErr').textContent = 'Введите код 2FA'; }
+    else { $('pass').value = ''; $('otp').value = ''; showApp(d); load('/'); }
+  } catch (err) { $('loginErr').textContent = err.message; }
+  $('loginBtn').disabled = false; $('loginBtn').textContent = 'Войти';
+};
+$('logoutBtn').onclick = async () => { await post('/api/logout'); showLogin(); };
+
+(async () => {
+  const s = await api('/api/status');
+  $('qcId').value = s.qcId || ''; $('user').value = s.user || '';
+  if (s.loggedIn) { showApp(s); load('/home'); } else showLogin();
+})();
+</script>
+</body>
+</html>
