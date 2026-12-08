@@ -136,7 +136,7 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
 <dialog id="syncDlg">
   <h2>Синхронизация папок</h2>
   <div id="syncList"></div>
-  <div class="chk hidden" id="autostartRow"><input type="checkbox" id="autostartChk"><label for="autostartChk" style="margin:0">Запускать вместе с Windows (в трее)</label></div>
+  <div class="chk hidden" id="autostartRow"><input type="checkbox" id="autostartChk"><label for="autostartChk" style="margin:0">Запускать при входе в систему (в трее)</label></div>
   <div class="hint">Синхронизация ничего не удаляет ни на ПК, ни на NAS. Работает в фоне, пока приложение запущено в трее.</div>
   <div class="row"><button onclick="syncDlg.close()">Закрыть</button><button class="primary" id="syncAdd">+ Добавить папку</button></div>
 </dialog>
@@ -144,7 +144,7 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
 <dialog id="editDlg">
   <h2 id="editTitle">Новая синхронизация</h2>
   <label>Название (необязательно)</label><input id="eName" autocomplete="off">
-  <label>Папка на компьютере</label><div class="pick"><input id="eLocal" placeholder="C:\Users\..."><button id="pickLocal">Выбрать…</button></div>
+  <label>Папка на компьютере</label><div class="pick"><input id="eLocal" placeholder="C:\Users\... или /Users/..."><button id="pickLocal">Выбрать…</button></div>
   <label>Папка на NAS</label><div class="pick"><input id="eRemote" placeholder="/Obmen/Backup"><button id="pickRemote">Выбрать…</button></div>
   <label>Режим</label>
   <select id="eMode">

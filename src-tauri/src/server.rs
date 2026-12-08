@@ -486,13 +486,32 @@ async fn api_unshare(
 
 async fn api_fs_list(Query(q): Query<HashMap<String, String>>) -> Result<Response, ApiErr> {
     let p = q.get("path").cloned().unwrap_or_default();
-    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
     if p.is_empty() {
         let mut dirs = Vec::new();
+        #[cfg(windows)]
         for c in b'A'..=b'Z' {
             let drive = format!("{}:\\", c as char);
             if tokio::fs::metadata(&drive).await.is_ok() {
                 dirs.push(json!({ "name": drive, "path": drive }));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            dirs.push(json!({ "name": "/", "path": "/" }));
+            if let Ok(mut rd) = tokio::fs::read_dir("/Volumes").await {
+                let mut vols = Vec::new();
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let full = format!("/Volumes/{name}");
+                    vols.push((name, full));
+                }
+                vols.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                for (name, full) in vols {
+                    dirs.push(json!({ "name": name, "path": full }));
+                }
             }
         }
         return Ok(json_no_store(json!({
@@ -730,7 +749,7 @@ async fn api_sync_stop(
 
 async fn api_autostart_get() -> Response {
     json_no_store(json!({
-        "supported": true,
+        "supported": autostart::is_supported(),
         "enabled": autostart::is_enabled()
     }))
 }
@@ -748,7 +767,7 @@ async fn api_autostart_set(
         .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     (st.on_autostart_changed)(body.enabled);
     Ok(json_no_store(json!({
-        "supported": true,
+        "supported": autostart::is_supported(),
         "enabled": autostart::is_enabled()
     })))
 }

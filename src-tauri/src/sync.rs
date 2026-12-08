@@ -140,6 +140,7 @@ pub struct SyncTaskView {
 }
 
 pub fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| {
@@ -148,6 +149,19 @@ pub fn app_data_dir() -> PathBuf {
                 .map(|p| p.join("AppData").join("Roaming"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
+
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|p| p.join("Library").join("Application Support"))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+
     base.join("SynologyDriveUI")
 }
 

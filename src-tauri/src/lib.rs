@@ -31,10 +31,15 @@ pub fn run() {
                 MenuItem::with_id(app, "open", "Открыть NAS Drive", true, None::<&str>)?;
             let sync_item =
                 MenuItem::with_id(app, "sync_now", "Синхронизировать все", true, None::<&str>)?;
+            let autostart_label = if cfg!(target_os = "macos") {
+                "Запускать при входе"
+            } else {
+                "Запускать с Windows"
+            };
             let autostart_item = CheckMenuItem::with_id(
                 app,
                 "autostart",
-                "Запускать с Windows",
+                autostart_label,
                 true,
                 autostart::is_enabled(),
                 None::<&str>,
@@ -166,6 +171,18 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                show_main_window(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
