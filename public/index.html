@@ -25,7 +25,11 @@ select{background:var(--panel);border:1px solid var(--border);border-radius:8px;
 .task .h{display:flex;gap:8px;align-items:center}.task .h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .task .p{color:var(--muted);font-size:12px;word-break:break-all;margin-top:4px}
 .task .st{font-size:12px;margin-top:6px}.ok{color:#16a34a}.bad{color:var(--danger)}
-.bar2{height:4px;background:var(--border);border-radius:2px;margin-top:6px;overflow:hidden}.bar2 i{display:block;height:100%;background:var(--accent);width:0}
+.bar2{height:4px;background:var(--border);border-radius:2px;margin-top:6px;overflow:hidden}.bar2 i{display:block;height:100%;background:var(--accent);width:0;transition:width .25s}
+.bar2 i.indet{width:35%!important;animation:indet 1.1s infinite ease-in-out}
+@keyframes indet{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+.dl-pill{position:fixed;right:18px;bottom:18px;z-index:45;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 14px;box-shadow:0 4px 16px rgba(0,0,0,.18);cursor:pointer;display:flex;align-items:center;gap:8px;font-size:13px}
+.dl-pill:hover{background:var(--hover)}
 .pick{display:flex;gap:6px}.pick input{flex:1}
 #pickList{max-height:300px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:10px}
 #pickList div{padding:7px 12px;cursor:pointer;border-bottom:1px solid var(--border)}#pickList div:hover{background:var(--hover)}
@@ -41,9 +45,9 @@ input:focus{outline:2px solid var(--accent);outline-offset:-1px}
 #login button{width:100%;margin-top:18px;padding:10px}
 .err{color:var(--danger);margin-top:12px;min-height:1em}
 #app{height:100vh;display:flex;flex-direction:column;overflow:hidden}
-header{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--border);flex-shrink:0;min-height:56px}
+header{display:flex;align-items:center;gap:8px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--border);flex-shrink:0;min-height:56px}
 header .brand{font-weight:600;white-space:nowrap;flex-shrink:0}
-header .grow{flex:1;min-width:140px}
+header .grow{flex:1;min-width:100px}
 header .who{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:200px}
 header button{white-space:nowrap;flex-shrink:0}
 #search{max-width:320px}
@@ -108,6 +112,7 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
     <span class="brand">☁️ NAS Drive</span>
     <form id="searchForm" class="grow"><input id="search" placeholder="Поиск в текущей папке…"></form>
     <span class="who" id="who"></span>
+    <button id="dlBtn" title="Загрузчик файлов">⬇ Загрузки</button>
     <button id="syncBtn">🔄 Синхронизация</button>
     <button id="linksBtn">🔗 Ссылки</button>
     <button id="updBtn" title="Проверить обновления">v…</button>
@@ -206,6 +211,21 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
   <div class="row"><button id="logCopy">Копировать</button><button class="primary" onclick="logDlg.close()">Закрыть</button></div>
 </dialog>
 
+<dialog id="dlDlg" style="width:min(680px,94vw)">
+  <h2>Загрузки</h2>
+  <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+    <span class="hint" style="margin:0;flex:1;min-width:180px;word-break:break-all">Сохранять в: <b id="dlDir" style="color:var(--text)">…</b></span>
+    <button id="dlPickDir">Изменить…</button>
+    <button id="dlOpenDir">Открыть папку</button>
+  </div>
+  <div id="dlList" style="max-height:380px;overflow-y:auto"></div>
+  <div class="row">
+    <button id="dlClear">Очистить завершённые</button>
+    <button class="primary" onclick="dlDlg.close()">Закрыть</button>
+  </div>
+</dialog>
+
+<div id="dlPill" class="dl-pill hidden"></div>
 <div id="toast"></div>
 
 <script>
@@ -253,10 +273,11 @@ function icon(f) {
   return '📄';
 }
 
-function showLogin() { $('app').classList.add('hidden'); $('login').classList.remove('hidden'); }
+function showLogin() { $('app').classList.add('hidden'); $('login').classList.remove('hidden'); $('dlPill').classList.add('hidden'); stopDlPoll(); }
 function showApp(s) {
   $('login').classList.add('hidden'); $('app').classList.remove('hidden');
   $('who').textContent = `${s.user} · ${s.route || ''}`;
+  refreshDownloads();
 }
 
 function renderCrumbs() {
@@ -270,6 +291,7 @@ function renderCrumbs() {
   }
   c.querySelectorAll('a').forEach((a) => a.onclick = () => { mode = 'list'; $('search').value = ''; load(a.dataset.p); });
   $('upBtn').disabled = cwd === '/' || mode === 'search';
+  $('upBtn').title = cwd === '/' ? 'Откройте папку на NAS, чтобы загрузить файлы' : (mode === 'search' ? 'Выйдите из поиска, чтобы загрузить файлы' : 'Загрузить файлы в текущую папку');
 }
 
 function renderRows(files) {
@@ -302,10 +324,21 @@ async function load(p) {
   } catch (e) { $('state').className = 'empty'; $('state').textContent = e.message; }
 }
 
-function download(f) {
-  const a = document.createElement('a');
-  a.href = `/api/download?path=${encodeURIComponent(f.path)}${f.isdir ? '&dir=1' : ''}`;
-  a.download = ''; document.body.appendChild(a); a.click(); a.remove();
+async function download(f) {
+  try {
+    await post('/api/downloads/start', {
+      path: f.path,
+      name: f.name,
+      isdir: !!f.isdir,
+      size: Number(f.size) || 0,
+    });
+    const label = f.isdir && !f.name.toLowerCase().endsWith('.zip') ? `${f.name}.zip` : f.name;
+    toast(`Скачивание: ${label}`);
+    await refreshDownloads();
+    startDlPoll();
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 // --- search
@@ -482,14 +515,194 @@ async function pickLoad(p) {
     if (!items.length) L.insertAdjacentHTML('beforeend', '<div style="color:var(--muted);cursor:default">Вложенных папок нет</div>');
   } catch (e) { L.innerHTML = `<div style="color:var(--danger)">${esc(e.message)}</div>`; }
 }
-function openPick(kind, target) {
+function openPick(kind, target, initialPath) {
   pickKind = kind; pickTarget = target; $('pickTitle').textContent = kind === 'local' ? 'Папка на компьютере' : 'Папка на NAS';
-  $('pickDlg').showModal(); pickLoad(target.value || '');
+  $('pickDlg').showModal(); pickLoad(initialPath !== undefined ? initialPath : (target?.value || ''));
 }
 $('pickLocal').onclick = () => openPick('local', $('eLocal'));
 $('pickRemote').onclick = () => openPick('remote', $('eRemote'));
 $('pickCancel').onclick = () => $('pickDlg').close();
-$('pickOk').onclick = () => { if (!pickCur) return toast('Откройте нужную папку', true); pickTarget.value = pickCur; $('pickDlg').close(); };
+$('pickOk').onclick = () => {
+  if (!pickCur) return toast('Откройте нужную папку', true);
+  if (typeof pickTarget === 'function') pickTarget(pickCur);
+  else pickTarget.value = pickCur;
+  $('pickDlg').close();
+};
+
+// --- downloads
+let dlPoll = null;
+const dlPrevStatus = new Map();
+function fmtSpeed(bps) {
+  if (!bps || bps < 1) return '';
+  return fmtSize(bps) + '/с';
+}
+function stopDlPoll() {
+  if (dlPoll) { clearInterval(dlPoll); dlPoll = null; }
+}
+function startDlPoll() {
+  if (!dlPoll) dlPoll = setInterval(refreshDownloads, 700);
+}
+function renderDownloads(d) {
+  if (!d) return;
+  $('dlDir').textContent = d.downloadDir || '';
+  const items = d.items || [];
+  let active = 0, sumTotal = 0, sumDone = 0, hasUnknownTotal = false;
+
+  for (const it of items) {
+    const prev = dlPrevStatus.get(it.id);
+    if (prev && prev !== it.status && (prev === 'queued' || prev === 'downloading')) {
+      if (it.status === 'done') toast(`Скачано: ${it.name}`);
+      else if (it.status === 'error') toast(`${it.name}: ${it.error || 'Ошибка скачивания'}`, true);
+    }
+    dlPrevStatus.set(it.id, it.status);
+
+    if (it.status === 'queued' || it.status === 'downloading') {
+      active++;
+      if (it.totalBytes > 0) {
+        sumTotal += it.totalBytes;
+        sumDone += Math.min(it.downloadedBytes || 0, it.totalBytes);
+      } else {
+        hasUnknownTotal = true;
+      }
+    }
+  }
+
+  const dlBtn = $('dlBtn');
+  if (active > 0) {
+    const pctStr = sumTotal > 0 && !hasUnknownTotal ? ` · ${Math.round(sumDone / sumTotal * 100)}%` : '';
+    dlBtn.textContent = `⬇ Загрузки (${active}${pctStr})`;
+    dlBtn.classList.add('primary');
+  } else {
+    dlBtn.textContent = '⬇ Загрузки';
+    dlBtn.classList.remove('primary');
+  }
+
+  const pill = $('dlPill');
+  if (active > 0 && !$('dlDlg').open) {
+    const cur = items.find((x) => x.status === 'downloading') || items.find((x) => x.status === 'queued');
+    const pct = sumTotal > 0 && !hasUnknownTotal ? ` ${Math.round(sumDone / sumTotal * 100)}%` : '';
+    const extra = active > 1 ? ` (+${active - 1})` : '';
+    const spd = cur?.speedBps ? ` · ${fmtSpeed(cur.speedBps)}` : '';
+    pill.innerHTML = `<span>⬇</span><span style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cur?.name || 'Скачивание')}${esc(extra)}${esc(pct)}${esc(spd)}</span>`;
+    pill.classList.remove('hidden');
+  } else {
+    pill.classList.add('hidden');
+  }
+
+  if (active === 0 && !$('dlDlg').open) stopDlPoll();
+
+  if (!$('dlDlg').open) return;
+
+  const box = $('dlList');
+  const hasFinished = items.some((x) => x.status !== 'queued' && x.status !== 'downloading');
+  $('dlClear').disabled = !hasFinished;
+
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">Загрузок пока нет. Нажмите ⬇ напротив файла или папки.</div>';
+    return;
+  }
+
+  box.innerHTML = '';
+  for (const it of items) {
+    const el = document.createElement('div');
+    el.className = 'task';
+    const ic = it.isDir ? '🗜️' : icon({ isdir: false, name: it.name });
+    let stHtml = '';
+    let barHtml = '';
+    if (it.status === 'queued') {
+      stHtml = '<span class="hint">В очереди…</span>';
+      barHtml = '<div class="bar2"><i style="width:0"></i></div>';
+    } else if (it.status === 'downloading') {
+      const hasTotal = it.totalBytes > 0;
+      const pct = hasTotal ? Math.min(100, Math.round((it.downloadedBytes / it.totalBytes) * 100)) : 0;
+      const sz = hasTotal ? `${fmtSize(it.downloadedBytes)} / ${fmtSize(it.totalBytes)} (${pct}%)` : `${fmtSize(it.downloadedBytes)}`;
+      const spd = it.speedBps ? ` · ${fmtSpeed(it.speedBps)}` : '';
+      stHtml = `<span>Скачивание: ${esc(sz)}${esc(spd)}</span>`;
+      barHtml = hasTotal
+        ? `<div class="bar2"><i style="width:${pct}%"></i></div>`
+        : '<div class="bar2"><i class="indet"></i></div>';
+    } else if (it.status === 'done') {
+      const sz = it.totalBytes ? ` · ${fmtSize(it.totalBytes)}` : (it.downloadedBytes ? ` · ${fmtSize(it.downloadedBytes)}` : '');
+      stHtml = `<span class="ok">✓ Готово${esc(sz)}</span>`;
+    } else if (it.status === 'cancelled') {
+      stHtml = `<span class="hint">Отменено${it.error ? `: ${esc(it.error)}` : ''}</span>`;
+    } else {
+      stHtml = `<span class="bad">✕ ${esc(it.error || 'Ошибка скачивания')}</span>`;
+    }
+
+    let btns = '';
+    if (it.status === 'queued' || it.status === 'downloading') {
+      btns = '<button data-a="cancel">Отмена</button>';
+    } else if (it.status === 'done') {
+      btns = '<button data-a="open" class="primary">Открыть</button><button data-a="reveal">В папке</button><button data-a="rm">Убрать</button>';
+    } else {
+      btns = '<button data-a="retry">Повторить</button><button data-a="rm">Убрать</button>';
+    }
+
+    el.innerHTML = `<div class="h"><span>${ic}</span><b title="${esc(it.name)}">${esc(it.name)}</b></div>
+      <div class="p">☁️ ${esc(it.remotePath)}${it.localPath ? `<br>💾 ${esc(it.localPath)}` : ''}</div>
+      <div class="st">${stHtml}</div>${barHtml}
+      <div style="margin-top:8px;display:flex;gap:6px;justify-content:flex-end">${btns}</div>`;
+
+    el.querySelector('[data-a=cancel]')?.addEventListener('click', async () => {
+      await post('/api/downloads/cancel', { id: it.id });
+      refreshDownloads();
+    });
+    el.querySelector('[data-a=retry]')?.addEventListener('click', async () => {
+      try {
+        await post('/api/downloads/retry', { id: it.id });
+        await refreshDownloads();
+        startDlPoll();
+      } catch (e) { toast(e.message, true); }
+    });
+    el.querySelector('[data-a=open]')?.addEventListener('click', async () => {
+      try { await post('/api/downloads/open', { id: it.id, reveal: false }); }
+      catch (e) { toast(e.message, true); }
+    });
+    el.querySelector('[data-a=reveal]')?.addEventListener('click', async () => {
+      try { await post('/api/downloads/open', { id: it.id, reveal: true }); }
+      catch (e) { toast(e.message, true); }
+    });
+    el.querySelector('[data-a=rm]')?.addEventListener('click', async () => {
+      await post('/api/downloads/remove', { id: it.id });
+      refreshDownloads();
+    });
+    box.appendChild(el);
+  }
+}
+async function refreshDownloads() {
+  try {
+    const d = await api('/api/downloads');
+    renderDownloads(d);
+    if ((d.items || []).some((x) => x.status === 'queued' || x.status === 'downloading')) {
+      startDlPoll();
+    }
+    return d;
+  } catch { return null; }
+}
+function openDownloadsDlg() {
+  $('dlDlg').showModal();
+  refreshDownloads();
+  startDlPoll();
+}
+$('dlBtn').onclick = openDownloadsDlg;
+$('dlPill').onclick = openDownloadsDlg;
+$('dlDlg').addEventListener('close', () => { refreshDownloads(); });
+$('dlPickDir').onclick = () => openPick('local', async (dir) => {
+  try {
+    const d = await post('/api/downloads/dir', { dir });
+    $('dlDir').textContent = d.downloadDir;
+    toast('Папка загрузок обновлена');
+  } catch (e) { toast(e.message, true); }
+}, $('dlDir').textContent === '…' ? '' : $('dlDir').textContent);
+$('dlOpenDir').onclick = async () => {
+  try { await post('/api/downloads/open-dir'); }
+  catch (e) { toast(e.message, true); }
+};
+$('dlClear').onclick = async () => {
+  await post('/api/downloads/clear');
+  refreshDownloads();
+};
 
 // --- auth
 $('loginForm').onsubmit = async (e) => {

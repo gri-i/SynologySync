@@ -1,4 +1,5 @@
 use crate::autostart;
+use crate::downloads::DownloadManager;
 use crate::sync::{is_valid_mode, SyncManager, SyncTask};
 use crate::synology::{
     norm_file, remove_session_file, resolve_quick_connect, save_session_file, FileEntry,
@@ -29,6 +30,7 @@ const INDEX_HTML: &str = include_str!("../../public/index.html");
 pub struct AppState {
     pub session_mgr: SessionManager,
     pub sync_mgr: SyncManager,
+    pub download_mgr: DownloadManager,
     pub update_mgr: UpdateManager,
     pub app_handle: tauri::AppHandle,
     pub on_autostart_changed: Arc<dyn Fn(bool) + Send + Sync>,
@@ -853,6 +855,119 @@ async fn api_open_url(Json(body): Json<OpenUrlBody>) -> Result<Response, ApiErr>
     Ok(json_no_store(json!({ "ok": true })))
 }
 
+async fn api_downloads_list(State(st): State<AppState>) -> Response {
+    let snap = st.download_mgr.snapshot().await;
+    json_no_store(serde_json::to_value(snap).unwrap_or_else(|_| json!({})))
+}
+
+#[derive(Deserialize)]
+struct StartDownloadBody {
+    path: String,
+    name: Option<String>,
+    #[serde(default)]
+    isdir: bool,
+    #[serde(default)]
+    size: u64,
+}
+
+async fn api_downloads_start(
+    State(st): State<AppState>,
+    Json(body): Json<StartDownloadBody>,
+) -> Result<Response, ApiErr> {
+    let item = st
+        .download_mgr
+        .enqueue(body.path, body.name, body.isdir, body.size)
+        .await
+        .map_err(|e| {
+            let code = if e == "Требуется вход" {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            ApiErr::new(code, e)
+        })?;
+    Ok(json_no_store(json!({ "item": item })))
+}
+
+async fn api_downloads_cancel(
+    State(st): State<AppState>,
+    Json(body): Json<IdBody>,
+) -> Response {
+    st.download_mgr.cancel(&body.id).await;
+    json_no_store(json!({ "ok": true }))
+}
+
+async fn api_downloads_retry(
+    State(st): State<AppState>,
+    Json(body): Json<IdBody>,
+) -> Result<Response, ApiErr> {
+    let item = st.download_mgr.retry(&body.id).await.map_err(|e| {
+        let code = if e == "Требуется вход" {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        ApiErr::new(code, e)
+    })?;
+    Ok(json_no_store(json!({ "item": item })))
+}
+
+async fn api_downloads_remove(
+    State(st): State<AppState>,
+    Json(body): Json<IdBody>,
+) -> Response {
+    st.download_mgr.remove(&body.id).await;
+    json_no_store(json!({ "ok": true }))
+}
+
+async fn api_downloads_clear(State(st): State<AppState>) -> Response {
+    st.download_mgr.clear_finished().await;
+    json_no_store(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct SetDownloadDirBody {
+    dir: String,
+}
+
+async fn api_downloads_set_dir(
+    State(st): State<AppState>,
+    Json(body): Json<SetDownloadDirBody>,
+) -> Result<Response, ApiErr> {
+    let dir = st
+        .download_mgr
+        .set_download_dir(&body.dir)
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(json_no_store(json!({ "downloadDir": dir })))
+}
+
+#[derive(Deserialize)]
+struct OpenDownloadBody {
+    id: String,
+    #[serde(default)]
+    reveal: bool,
+}
+
+async fn api_downloads_open(
+    State(st): State<AppState>,
+    Json(body): Json<OpenDownloadBody>,
+) -> Result<Response, ApiErr> {
+    st.download_mgr
+        .open_item(&body.id, body.reveal)
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(json_no_store(json!({ "ok": true })))
+}
+
+async fn api_downloads_open_dir(State(st): State<AppState>) -> Result<Response, ApiErr> {
+    st.download_mgr
+        .open_download_dir()
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(json_no_store(json!({ "ok": true })))
+}
+
 pub async fn start_server(state: AppState) -> Result<u16, String> {
     let app = Router::new()
         .route("/", get(serve_index))
@@ -878,6 +993,15 @@ pub async fn start_server(state: AppState) -> Result<u16, String> {
         .route("/api/update/check", post(api_update_check))
         .route("/api/update/install", post(api_update_install))
         .route("/api/open-url", post(api_open_url))
+        .route("/api/downloads", get(api_downloads_list))
+        .route("/api/downloads/start", post(api_downloads_start))
+        .route("/api/downloads/cancel", post(api_downloads_cancel))
+        .route("/api/downloads/retry", post(api_downloads_retry))
+        .route("/api/downloads/remove", post(api_downloads_remove))
+        .route("/api/downloads/clear", post(api_downloads_clear))
+        .route("/api/downloads/dir", post(api_downloads_set_dir))
+        .route("/api/downloads/open", post(api_downloads_open))
+        .route("/api/downloads/open-dir", post(api_downloads_open_dir))
         .layer(middleware::from_fn(security_guard))
         .with_state(state);
 

@@ -1,9 +1,11 @@
 mod autostart;
+mod downloads;
 mod server;
 mod sync;
 mod synology;
 mod updater;
 
+use crate::downloads::DownloadManager;
 use crate::server::{start_server, AppState};
 use crate::sync::SyncManager;
 use crate::synology::{HttpClients, SessionManager};
@@ -81,12 +83,14 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             let update_mgr_srv = update_mgr.clone();
-            let (port, sync_mgr, session_mgr) = tauri::async_runtime::block_on(async move {
+            let (port, sync_mgr, download_mgr, session_mgr) = tauri::async_runtime::block_on(async move {
                 let session_mgr = SessionManager::init(clients).await;
                 let sync_mgr = SyncManager::init(session_mgr.clone()).await;
+                let download_mgr = DownloadManager::init(session_mgr.clone()).await;
                 let state = AppState {
                     session_mgr: session_mgr.clone(),
                     sync_mgr: sync_mgr.clone(),
+                    download_mgr: download_mgr.clone(),
                     update_mgr: update_mgr_srv,
                     app_handle,
                     on_autostart_changed: Arc::new(move |enabled| {
@@ -94,7 +98,7 @@ pub fn run() {
                     }),
                 };
                 let port = start_server(state).await?;
-                Ok::<_, String>((port, sync_mgr, session_mgr))
+                Ok::<_, String>((port, sync_mgr, download_mgr, session_mgr))
             })?;
 
             let sync_mgr_menu = sync_mgr.clone();
@@ -169,8 +173,9 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Periodically update tray tooltip while syncing or waiting for retry
+            // Periodically update tray tooltip while syncing, downloading, or waiting for retry
             let sync_mgr_tip = sync_mgr;
+            let dl_mgr_tip = download_mgr;
             let sess_mgr_tip = session_mgr;
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3));
@@ -184,18 +189,21 @@ pub fn run() {
                         .as_ref()
                         .map(|s| !s.sid.is_empty())
                         .unwrap_or(false);
+                    let dl_active = dl_mgr_tip.active_count().await;
                     let tip = if sync_mgr_tip.is_any_running().await {
-                        "NAS Drive — Синхронизация…"
+                        "NAS Drive — Синхронизация…".to_string()
+                    } else if dl_active > 0 {
+                        format!("NAS Drive — Загрузки ({dl_active})…")
                     } else if !logged_in {
-                        "NAS Drive — требуется вход"
+                        "NAS Drive — требуется вход".to_string()
                     } else if sync_mgr_tip.has_retry_pending().await {
-                        "NAS Drive — ошибка сети, ожидание повтора…"
+                        "NAS Drive — ошибка сети, ожидание повтора…".to_string()
                     } else {
-                        "NAS Drive"
+                        "NAS Drive".to_string()
                     };
                     if tip != last_tip {
-                        last_tip = tip.to_string();
-                        let _ = tray.set_tooltip(Some(tip));
+                        last_tip = tip.clone();
+                        let _ = tray.set_tooltip(Some(tip.as_str()));
                     }
                 }
             });

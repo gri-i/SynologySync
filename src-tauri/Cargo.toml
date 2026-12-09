@@ -1,6 +1,6 @@
 [package]
 name = "nas-drive"
-version = "1.2.3"
+version = "1.2.4"
 description = "Synology NAS Drive UI and folder sync over QuickConnect"
 edition = "2021"
 

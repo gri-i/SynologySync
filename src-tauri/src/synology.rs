@@ -856,7 +856,7 @@ impl SynologyClient {
         let url_str = format!("{}/webapi/{path}?{query}", self.base_url);
         let client = self.clients.for_url(&url_str);
         let resp = tokio::time::timeout(
-            Duration::from_secs(30),
+            Duration::from_secs(90),
             client.get(&url_str).headers(self.build_headers()).send(),
         )
         .await
