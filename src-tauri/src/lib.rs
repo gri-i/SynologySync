@@ -169,21 +169,32 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Periodically update tray tooltip while syncing
+            // Periodically update tray tooltip while syncing or waiting for retry
             let sync_mgr_tip = sync_mgr;
+            let sess_mgr_tip = session_mgr;
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3));
-                let mut last_syncing = false;
+                let mut last_tip = String::new();
                 loop {
                     ticker.tick().await;
-                    let running = sync_mgr_tip.is_any_running().await;
-                    if running != last_syncing {
-                        last_syncing = running;
-                        let tip = if running {
-                            "NAS Drive — Синхронизация…"
-                        } else {
-                            "NAS Drive"
-                        };
+                    let logged_in = sess_mgr_tip
+                        .session
+                        .read()
+                        .await
+                        .as_ref()
+                        .map(|s| !s.sid.is_empty())
+                        .unwrap_or(false);
+                    let tip = if sync_mgr_tip.is_any_running().await {
+                        "NAS Drive — Синхронизация…"
+                    } else if !logged_in {
+                        "NAS Drive — требуется вход"
+                    } else if sync_mgr_tip.has_retry_pending().await {
+                        "NAS Drive — ошибка сети, ожидание повтора…"
+                    } else {
+                        "NAS Drive"
+                    };
+                    if tip != last_tip {
+                        last_tip = tip.to_string();
                         let _ = tray.set_tooltip(Some(tip));
                     }
                 }

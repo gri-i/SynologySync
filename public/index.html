@@ -200,6 +200,12 @@ dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
   </div>
 </dialog>
 
+<dialog id="logDlg" style="width:min(700px,94vw)">
+  <h2 id="logTitle">Лог синхронизации</h2>
+  <pre id="logBody" style="margin:0;padding:12px;border:1px solid var(--border);border-radius:8px;max-height:360px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:12px/1.45 ui-monospace,Consolas,monospace"></pre>
+  <div class="row"><button id="logCopy">Копировать</button><button class="primary" onclick="logDlg.close()">Закрыть</button></div>
+</dialog>
+
 <div id="toast"></div>
 
 <script>
@@ -383,9 +389,25 @@ $('linksBtn').onclick = async () => {
 };
 
 // --- sync
-let syncT = null, editingId = null;
+let syncT = null, editingId = null, logTaskId = null, logTimer = null;
 const MODE_L = { up: '⬆ на NAS', down: '⬇ с NAS', both: '⇅ в обе стороны' };
 function ago(ts) { if (!ts) return 'ещё не запускалась'; const m = Math.round((Date.now() - ts) / 60000); return m < 1 ? 'только что' : m < 60 ? `${m} мин назад` : new Date(ts).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }); }
+function retryHint(ts) { if (!ts) return ''; const sec = Math.max(1, Math.round((ts - Date.now()) / 1000)); return sec < 60 ? ` · автоповтор через ${sec} с` : ` · автоповтор в ${new Date(ts).toLocaleTimeString('ru-RU', { timeStyle: 'short' })}`; }
+async function loadTaskLog() {
+  if (!logTaskId || !$('logDlg').open) return;
+  try {
+    const d = await api('/api/sync/log?id=' + encodeURIComponent(logTaskId));
+    $('logBody').textContent = d.log?.length ? d.log.join('\n') : 'Записей пока нет.';
+  } catch (e) { $('logBody').textContent = e.message; }
+}
+function openLog(t) {
+  logTaskId = t.id; $('logTitle').textContent = `Лог: ${t.name}`;
+  $('logBody').textContent = 'Загрузка…'; $('logDlg').showModal();
+  loadTaskLog(); clearInterval(logTimer); logTimer = setInterval(loadTaskLog, 2000);
+}
+$('logDlg').addEventListener('close', () => { clearInterval(logTimer); logTaskId = null; });
+$('logCopy').onclick = () => copy($('logBody').textContent);
+
 async function renderSync() {
   let d; try { d = await api('/api/sync'); } catch (e) { return; }
   const box = $('syncList'); box.innerHTML = d.tasks.length ? '' : '<div class="empty">Пока нет папок для синхронизации</div>';
@@ -394,12 +416,13 @@ async function renderSync() {
     let st;
     if (t.running) st = `<span>${esc(t.phase)} ${t.total ? `${t.done}/${t.total}` : ''}</span><div class="hint">${esc(t.current || '')}</div><div class="bar2"><i style="width:${t.total ? t.done / t.total * 100 : 0}%"></i></div>`;
     else if (t.queued) st = '<span>В очереди…</span>';
-    else if (r) st = r.message ? `<span class="bad">${esc(r.message)}</span>` : `<span class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✓' : '⚠'} ⬆${r.up} ⬇${r.down} · без изменений ${r.same}${r.conflicts ? ` · конфликтов ${r.conflicts}` : ''}${r.errors ? ` · ошибок ${r.errors}` : ''}</span> <span class="hint">${ago(t.lastRun)}</span>`;
+    else if (r) st = (r.message ? `<span class="bad">${esc(r.message)}</span>` : `<span class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✓' : '⚠'} ⬆${r.up} ⬇${r.down} · без изменений ${r.same}${r.conflicts ? ` · конфликтов ${r.conflicts}` : ''}${r.errors ? ` · ошибок ${r.errors}` : ''}</span>`) + ` <span class="hint">${ago(t.lastRun)}${retryHint(t.retryAt)}</span>`;
     else st = `<span class="hint">${ago(t.lastRun)}</span>`;
     el.innerHTML = `<div class="h"><b>${esc(t.name)}</b><span class="hint">${MODE_L[t.mode]}${t.enabled && t.intervalMin ? ` · каждые ${t.intervalMin} мин` : ''}${t.enabled ? '' : ' · выключена'}</span></div>
       <div class="p">💻 ${esc(t.local)}<br>☁️ ${esc(t.remote)}</div><div class="st">${st}</div>
       <div style="margin-top:8px;display:flex;gap:6px;justify-content:flex-end">
-        ${t.running ? '<button data-a="stop">Остановить</button>' : '<button data-a="run">Синхронизировать</button>'}<button data-a="edit">Изменить</button><button data-a="del" class="danger">Удалить</button></div>`;
+        <button data-a="log">Лог</button>${t.running ? '<button data-a="stop">Остановить</button>' : '<button data-a="run">Синхронизировать</button>'}<button data-a="edit">Изменить</button><button data-a="del" class="danger">Удалить</button></div>`;
+    el.querySelector('[data-a=log]').onclick = () => openLog(t);
     el.querySelector('[data-a=run]')?.addEventListener('click', async () => { try { await post('/api/sync/run', { id: t.id }); renderSync(); } catch (e) { toast(e.message, true); } });
     el.querySelector('[data-a=stop]')?.addEventListener('click', async () => { await post('/api/sync/stop', { id: t.id }); });
     el.querySelector('[data-a=edit]').onclick = () => openEdit(t);

@@ -19,6 +19,12 @@ fn is_ignored(name: &str) -> bool {
         "thumbs.db"
             | "desktop.ini"
             | ".ds_store"
+            | ".appledouble"
+            | "__macosx"
+            | ".spotlight-v100"
+            | ".trashes"
+            | ".fseventsd"
+            | ".temporaryitems"
             | "#recycle"
             | "@eadir"
             | "$recycle.bin"
@@ -26,7 +32,20 @@ fn is_ignored(name: &str) -> bool {
     ) {
         return true;
     }
-    lower.starts_with("~$") || lower.starts_with(".~lock.") || lower.ends_with(".syno-part")
+    lower.starts_with("._")
+        || lower.starts_with("~$")
+        || lower.starts_with(".~lock.")
+        || lower.ends_with(".syno-part")
+}
+
+pub fn compute_retry_delay_ms(consecutive_errors: u32, interval_min: u64) -> Option<i64> {
+    if interval_min == 0 || consecutive_errors == 0 {
+        return None;
+    }
+    let max_ms = (interval_min as i64).saturating_mul(60_000);
+    let exp = consecutive_errors.saturating_sub(1).min(5);
+    let delay_ms = 30_000i64.saturating_mul(1i64 << exp);
+    Some(delay_ms.min(max_ms))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +143,8 @@ pub struct SyncRuntime {
     pub total: u64,
     pub log: Vec<String>,
     pub cancel: bool,
+    pub consecutive_net_errors: u32,
+    pub retry_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +158,7 @@ pub struct SyncTaskView {
     pub current: String,
     pub done: u64,
     pub total: u64,
+    pub retry_at: Option<i64>,
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -250,14 +272,24 @@ impl SyncManager {
                 let now = now_ms();
                 let due_ids: Vec<String> = {
                     let tasks = sched_mgr.tasks.read().await;
+                    let rt_map = sched_mgr.runtime.read().await;
                     tasks
                         .iter()
                         .filter(|t| {
-                            t.enabled
-                                && t.interval_min > 0
-                                && t.last_run
-                                    .map(|lr| now - lr >= (t.interval_min as i64) * 60_000)
-                                    .unwrap_or(true)
+                            if !t.enabled || t.interval_min == 0 {
+                                return false;
+                            }
+                            if let Some(r) = rt_map.get(&t.id) {
+                                if r.running || r.queued {
+                                    return false;
+                                }
+                                if let Some(ra) = r.retry_at {
+                                    return now >= ra;
+                                }
+                            }
+                            t.last_run
+                                .map(|lr| now - lr >= (t.interval_min as i64) * 60_000)
+                                .unwrap_or(true)
                         })
                         .map(|t| t.id.clone())
                         .collect()
@@ -293,9 +325,18 @@ impl SyncManager {
                     current: r.current,
                     done: r.done,
                     total: r.total,
+                    retry_at: r.retry_at,
                 }
             })
             .collect()
+    }
+
+    pub async fn has_retry_pending(&self) -> bool {
+        self.runtime
+            .read()
+            .await
+            .values()
+            .any(|r| r.retry_at.is_some())
     }
 
     pub async fn get_log(&self, id: &str) -> Vec<String> {
@@ -322,6 +363,7 @@ impl SyncManager {
             return false;
         }
         entry.queued = true;
+        entry.retry_at = None;
         drop(rt);
         let _ = self.tx.send(id.to_string());
         true
@@ -331,6 +373,8 @@ impl SyncManager {
         let mut rt = self.runtime.write().await;
         let entry = rt.entry(id.to_string()).or_default();
         entry.cancel = true;
+        entry.retry_at = None;
+        entry.consecutive_net_errors = 0;
     }
 
     async fn is_cancelled(&self, id: &str) -> bool {
@@ -368,6 +412,25 @@ impl SyncManager {
         }
     }
 
+    async fn run_cancellable<F, T>(&self, id: &str, fut: F) -> Result<T, SynoError>
+    where
+        F: std::future::Future<Output = Result<T, SynoError>>,
+    {
+        tokio::pin!(fut);
+        let mut ticker = tokio::time::interval(Duration::from_millis(300));
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                res = &mut fut => return res,
+                _ = ticker.tick() => {
+                    if self.is_cancelled(id).await {
+                        return Err(SynoError::network("Cancelled"));
+                    }
+                }
+            }
+        }
+    }
+
     async fn exec_sync(&self, session_mgr: &SessionManager, id: &str) {
         let task_opt = self
             .tasks
@@ -381,6 +444,7 @@ impl SyncManager {
             let mut rt = self.runtime.write().await;
             let entry = rt.entry(id.to_string()).or_default();
             entry.queued = false;
+            entry.retry_at = None;
             if task_opt.is_none() {
                 return;
             }
@@ -396,21 +460,39 @@ impl SyncManager {
         let Some(task) = task_opt else {
             return;
         };
+        crate::synology::log_diag(&format!("sync start id={} name={}", task.id, task.name));
+        session_mgr.prefer_lan_if_needed().await;
         let backup_dir = self.backup_root.join(id).join(timestamp_slug());
 
         let result = self
             .run_sync_task(session_mgr, &task, &backup_dir)
             .await;
 
+        let mut schedule_retry = false;
         let last_result = match result {
-            Ok(res) => res,
+            Ok((res, had_net_err)) => {
+                crate::synology::log_diag(&format!(
+                    "sync done id={} ok={} up={} down={} same={} conflicts={} errors={}",
+                    task.id, res.ok, res.up, res.down, res.same, res.conflicts, res.errors
+                ));
+                if had_net_err && task.enabled && task.interval_min > 0 {
+                    schedule_retry = true;
+                }
+                res
+            }
             Err(e) => {
-                let msg = if e.message == "Cancelled" {
+                let cancelled = e.message == "Cancelled";
+                let retryable = !cancelled && !e.is_fatal_auth() && e.is_network_retryable();
+                let msg = if cancelled {
                     "Остановлено".to_string()
                 } else {
-                    e.message
+                    crate::synology::redact_sid(&e.message)
                 };
+                crate::synology::log_diag(&format!("sync failed id={} err={msg}", task.id));
                 self.push_log(id, msg.clone()).await;
+                if retryable && task.enabled && task.interval_min > 0 {
+                    schedule_retry = true;
+                }
                 SyncResult {
                     ok: false,
                     up: 0,
@@ -424,19 +506,43 @@ impl SyncManager {
             }
         };
 
+        let retry_delay_sec = {
+            let mut rt = self.runtime.write().await;
+            let entry = rt.entry(id.to_string()).or_default();
+            entry.running = false;
+            entry.phase.clear();
+            entry.current.clear();
+            if schedule_retry {
+                entry.consecutive_net_errors = entry.consecutive_net_errors.saturating_add(1);
+                if let Some(delay_ms) =
+                    compute_retry_delay_ms(entry.consecutive_net_errors, task.interval_min)
+                {
+                    entry.retry_at = Some(now_ms() + delay_ms);
+                    Some(delay_ms / 1000)
+                } else {
+                    entry.retry_at = None;
+                    None
+                }
+            } else {
+                entry.consecutive_net_errors = 0;
+                entry.retry_at = None;
+                None
+            }
+        };
+
+        if let Some(sec) = retry_delay_sec {
+            self.push_log(
+                id,
+                format!("Автоповтор синхронизации через {sec} сек"),
+            )
+            .await;
+        }
+
         {
             let mut tasks = self.tasks.write().await;
             if let Some(t) = tasks.iter_mut().find(|t| t.id == id) {
                 t.last_result = Some(last_result);
                 t.last_run = Some(now_ms());
-            }
-        }
-        {
-            let mut rt = self.runtime.write().await;
-            if let Some(entry) = rt.get_mut(id) {
-                entry.running = false;
-                entry.phase.clear();
-                entry.current.clear();
             }
         }
         self.save().await;
@@ -447,7 +553,7 @@ impl SyncManager {
         session_mgr: &SessionManager,
         task: &SyncTask,
         backup_dir: &Path,
-    ) -> Result<SyncResult, SynoError> {
+    ) -> Result<(SyncResult, bool), SynoError> {
         let root = PathBuf::from(&task.local);
         let remote_root = task.remote.trim_end_matches('/').to_string();
 
@@ -465,7 +571,10 @@ impl SyncManager {
 
         self.set_progress(&task.id, Some("Сканирую папку на NAS…".into()), None, None, None)
             .await;
-        let remote = match self.scan_remote(&task.id, session_mgr, &remote_root).await {
+        let remote = match self
+            .run_cancellable(&task.id, self.scan_remote(&task.id, session_mgr, &remote_root))
+            .await
+        {
             Ok(map) => map,
             Err(e) if e.syno_code == Some(408) && task.mode != "down" => HashMap::new(),
             Err(e) => return Err(e),
@@ -540,6 +649,8 @@ impl SyncManager {
             .await;
 
         let mut done: u64 = 0;
+        let mut had_net_err = false;
+        let mut consecutive_net_errs: u32 = 0;
         for item in plan {
             if self.is_cancelled(&task.id).await {
                 return Err(SynoError::network("Cancelled"));
@@ -560,35 +671,39 @@ impl SyncManager {
             )
             .await;
 
-            let step_res: Result<(), SynoError> = if item.dir == Decision::Up {
-                let mtime_ms = item.local_meta.map(|m| m.mtime * 1000);
-                let remote_dir = match remote_path.rsplit_once('/') {
-                    Some((parent, _)) if !parent.is_empty() => parent.to_string(),
-                    _ => "/".to_string(),
-                };
-                let lp = local_path.clone();
-                session_mgr
-                    .with_client(|c| {
-                        let lp = lp.clone();
-                        let rd = remote_dir.clone();
-                        async move { c.upload_file(&lp, &rd, mtime_ms).await.map(|_| ()) }
-                    })
+            let step_fut = async {
+                if item.dir == Decision::Up {
+                    let mtime_ms = item.local_meta.map(|m| m.mtime * 1000);
+                    let remote_dir = match remote_path.rsplit_once('/') {
+                        Some((parent, _)) if !parent.is_empty() => parent.to_string(),
+                        _ => "/".to_string(),
+                    };
+                    let lp = local_path.clone();
+                    session_mgr
+                        .with_client(|c| {
+                            let lp = lp.clone();
+                            let rd = remote_dir.clone();
+                            async move { c.upload_file(&lp, &rd, mtime_ms).await.map(|_| ()) }
+                        })
+                        .await
+                } else {
+                    self.download_sync_file(
+                        session_mgr,
+                        &remote_path,
+                        &local_path,
+                        item.remote_meta.unwrap(),
+                        item.local_meta.is_some(),
+                        backup_dir,
+                        &item.rel,
+                    )
                     .await
-            } else {
-                self.download_sync_file(
-                    session_mgr,
-                    &remote_path,
-                    &local_path,
-                    item.remote_meta.unwrap(),
-                    item.local_meta.is_some(),
-                    backup_dir,
-                    &item.rel,
-                )
-                .await
+                }
             };
+            let step_res = self.run_cancellable(&task.id, step_fut).await;
 
             match step_res {
                 Ok(()) => {
+                    consecutive_net_errs = 0;
                     if item.dir == Decision::Up {
                         stats.up += 1;
                     } else {
@@ -601,10 +716,26 @@ impl SyncManager {
                         return Err(e);
                     }
                     stats.errors += 1;
-                    self.push_log(&task.id, format!("Ошибка {}: {}", item.rel, e.message))
+                    let clean_msg = crate::synology::redact_sid(&e.message);
+                    self.push_log(&task.id, format!("Ошибка {}: {clean_msg}", item.rel))
                         .await;
                     if e.is_fatal_auth() {
                         return Err(e);
+                    }
+                    if e.is_network_retryable() {
+                        had_net_err = true;
+                        consecutive_net_errs += 1;
+                        if consecutive_net_errs >= 3 {
+                            self.push_log(
+                                &task.id,
+                                "Связь с NAS потеряна — синхронизация приостановлена до автоповтора"
+                                    .to_string(),
+                            )
+                            .await;
+                            return Err(e);
+                        }
+                    } else {
+                        consecutive_net_errs = 0;
                     }
                 }
             }
@@ -614,7 +745,7 @@ impl SyncManager {
         self.set_progress(&task.id, None, Some(String::new()), Some(done), Some(total))
             .await;
         stats.ok = stats.errors == 0;
-        Ok(stats)
+        Ok((stats, had_net_err))
     }
 
     async fn download_sync_file(
@@ -828,10 +959,28 @@ mod tests {
         assert!(is_ignored("Thumbs.db"));
         assert!(is_ignored("desktop.ini"));
         assert!(is_ignored(".DS_Store"));
+        assert!(is_ignored("._101_PITER_OSN_ZASTAVKA.mov"));
+        assert!(is_ignored("._GENSTUFF.c4d"));
+        assert!(is_ignored(".AppleDouble"));
+        assert!(is_ignored("__MACOSX"));
         assert!(is_ignored("~$report.docx"));
         assert!(is_ignored("file.txt.syno-part"));
         assert!(is_ignored("@eaDir"));
         assert!(!is_ignored("report.pdf"));
+        assert!(!is_ignored(".gitignore"));
+    }
+
+    #[test]
+    fn test_compute_retry_delay_ms() {
+        assert_eq!(compute_retry_delay_ms(1, 0), None);
+        assert_eq!(compute_retry_delay_ms(0, 10), None);
+        assert_eq!(compute_retry_delay_ms(1, 10), Some(30_000));
+        assert_eq!(compute_retry_delay_ms(2, 10), Some(60_000));
+        assert_eq!(compute_retry_delay_ms(3, 10), Some(120_000));
+        assert_eq!(compute_retry_delay_ms(4, 10), Some(240_000));
+        assert_eq!(compute_retry_delay_ms(5, 10), Some(480_000));
+        assert_eq!(compute_retry_delay_ms(6, 10), Some(600_000));
+        assert_eq!(compute_retry_delay_ms(3, 1), Some(60_000));
     }
 
     #[test]

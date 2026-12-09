@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
@@ -37,6 +38,12 @@ fn syno_error_desc(code: i64) -> &'static str {
         409 => "File already exists / invalid parameter",
         414 => "File already exists",
         415 => "Failed to upload file",
+        416 => "No space left on the device",
+        417 => "Input/output error",
+        418 => "Illegal name or path",
+        419 => "Illegal file name",
+        420 => "Illegal file name on FAT file system",
+        421 => "Device or resource busy",
         _ => "API error",
     }
 }
@@ -82,8 +89,27 @@ impl SynoError {
     }
 
     pub fn is_network_retryable(&self) -> bool {
-        self.syno_code.is_none() && self.status.is_none()
+        (self.syno_code.is_none() && self.status.is_none())
+            || matches!(self.status, Some(408 | 502 | 503 | 504))
     }
+}
+
+pub fn redact_sid(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("_sid=") {
+        out.push_str(&rest[..idx + 5]);
+        out.push_str("***");
+        let after = &rest[idx + 5..];
+        if let Some(end) = after.find(|c: char| matches!(c, '&' | ' ' | ')' | '"' | '\'' | '\r' | '\n')) {
+            rest = &after[end..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl fmt::Display for SynoError {
@@ -110,17 +136,25 @@ pub fn log_diag(msg: &str) {
     let dir = crate::sync::app_data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("app.log");
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 1_048_576 {
+            let backup = dir.join("app.log.1");
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(&path, &backup);
+        }
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let clean = redact_sid(msg);
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
         use std::io::Write;
-        let _ = writeln!(f, "[{secs}] {msg}");
+        let _ = writeln!(f, "[{secs}] {clean}");
     }
 }
 
@@ -232,20 +266,21 @@ async fn request_json(
     if let Some(b) = body {
         req = req.body(b);
     }
+    let safe_url = redact_sid(url_str);
     let resp = req
         .send()
         .await
-        .map_err(|e| SynoError::network(format!("Request error ({url_str}): {e}")))?;
+        .map_err(|e| SynoError::network(format!("Request error ({safe_url}): {}", redact_sid(&e.to_string()))))?;
     let status = resp.status().as_u16();
     let resp_headers = resp.headers().clone();
-    let text = resp
-        .text()
+    let text = tokio::time::timeout(Duration::from_millis(timeout_ms.max(15_000)), resp.text())
         .await
-        .map_err(|e| SynoError::network(format!("Read error ({url_str}): {e}")))?;
+        .map_err(|_| SynoError::network(format!("Read timeout ({safe_url})")))?
+        .map_err(|e| SynoError::network(format!("Read error ({safe_url}): {}", redact_sid(&e.to_string()))))?;
     let json: Value = serde_json::from_str(&text).map_err(|_| {
         let preview: String = text.chars().take(200).collect();
         SynoError::network(format!(
-            "Invalid JSON from {url_str} (HTTP {status}): {preview}"
+            "Invalid JSON from {safe_url} (HTTP {status}): {preview}"
         ))
     })?;
     Ok((status, resp_headers, json))
@@ -820,12 +855,13 @@ impl SynologyClient {
         ]);
         let url_str = format!("{}/webapi/{path}?{query}", self.base_url);
         let client = self.clients.for_url(&url_str);
-        let resp = client
-            .get(&url_str)
-            .headers(self.build_headers())
-            .send()
-            .await
-            .map_err(|e| SynoError::network(format!("Download request error: {e}")))?;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(30),
+            client.get(&url_str).headers(self.build_headers()).send(),
+        )
+        .await
+        .map_err(|_| SynoError::network("Download connect timeout"))?
+        .map_err(|e| SynoError::network(format!("Download request error: {}", redact_sid(&e.to_string()))))?;
 
         let status = resp.status().as_u16();
         let ct = resp
@@ -835,7 +871,10 @@ impl SynologyClient {
             .unwrap_or("")
             .to_string();
         if status >= 400 || ct.contains("application/json") {
-            let txt = resp.text().await.unwrap_or_default();
+            let txt = tokio::time::timeout(Duration::from_secs(15), resp.text())
+                .await
+                .unwrap_or_else(|_| Ok(String::new()))
+                .unwrap_or_default();
             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                 Self::check_syno_response(&v, "Download")?;
             }
@@ -852,10 +891,10 @@ impl SynologyClient {
         let mut out = File::create(local_path)
             .await
             .map_err(|e| SynoError::http(500, format!("Create file failed: {e}")))?;
-        while let Some(chunk) = resp
-            .chunk()
+        while let Some(chunk) = tokio::time::timeout(Duration::from_secs(45), resp.chunk())
             .await
-            .map_err(|e| SynoError::network(format!("Download stream error: {e}")))?
+            .map_err(|_| SynoError::network("Download stalled (timeout)"))?
+            .map_err(|e| SynoError::network(format!("Download stream error: {}", redact_sid(&e.to_string()))))?
         {
             out.write_all(&chunk)
                 .await
@@ -938,25 +977,50 @@ impl SynologyClient {
             Done,
         }
 
+        let now_secs = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        };
+        let last_activity = Arc::new(AtomicI64::new(now_secs()));
+        let body_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let last_act_stream = last_activity.clone();
+        let body_done_stream = body_done.clone();
+
         let state = (Stage::Preamble(Bytes::from(preamble)), Some(file), epilogue);
-        let body_stream = stream::unfold(state, |(stage, mut file_opt, epi)| async move {
-            match stage {
-                Stage::Preamble(b) => Some((Ok::<Bytes, std::io::Error>(b), (Stage::Reading, file_opt, epi))),
-                Stage::Reading => {
-                    let Some(ref mut f) = file_opt else {
-                        return None;
-                    };
-                    let mut buf = vec![0u8; 64 * 1024];
-                    match f.read(&mut buf).await {
-                        Ok(0) => Some((Ok(Bytes::from(epi.clone())), (Stage::Done, None, epi))),
-                        Ok(n) => {
-                            buf.truncate(n);
-                            Some((Ok(Bytes::from(buf)), (Stage::Reading, file_opt, epi)))
+        let body_stream = stream::unfold(state, move |(stage, mut file_opt, epi)| {
+            let last_act = last_act_stream.clone();
+            let done_flag = body_done_stream.clone();
+            async move {
+                last_act.store(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0),
+                    Ordering::Relaxed,
+                );
+                match stage {
+                    Stage::Preamble(b) => Some((Ok::<Bytes, std::io::Error>(b), (Stage::Reading, file_opt, epi))),
+                    Stage::Reading => {
+                        let Some(ref mut f) = file_opt else {
+                            return None;
+                        };
+                        let mut buf = vec![0u8; 64 * 1024];
+                        match f.read(&mut buf).await {
+                            Ok(0) => {
+                                done_flag.store(true, Ordering::Relaxed);
+                                Some((Ok(Bytes::from(epi.clone())), (Stage::Done, None, epi)))
+                            }
+                            Ok(n) => {
+                                buf.truncate(n);
+                                Some((Ok(Bytes::from(buf)), (Stage::Reading, file_opt, epi)))
+                            }
+                            Err(e) => Some((Err(e), (Stage::Done, None, epi))),
                         }
-                        Err(e) => Some((Err(e), (Stage::Done, None, epi))),
                     }
+                    Stage::Done => None,
                 }
-                Stage::Done => None,
             }
         });
 
@@ -979,19 +1043,40 @@ impl SynologyClient {
                 .map_err(|e| SynoError::network(e.to_string()))?,
         );
 
-        let resp = client
-            .post(&url_str)
-            .headers(headers)
-            .body(Body::wrap_stream(body_stream))
-            .send()
-            .await
-            .map_err(|e| SynoError::network(format!("Upload error: {e}")))?;
+        let req_fut = async {
+            let resp = client
+                .post(&url_str)
+                .headers(headers)
+                .body(Body::wrap_stream(body_stream))
+                .send()
+                .await
+                .map_err(|e| SynoError::network(format!("Upload error: {}", redact_sid(&e.to_string()))))?;
 
-        let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| SynoError::network(format!("Upload response error: {e}")))?;
+            let status = resp.status().as_u16();
+            let text = tokio::time::timeout(Duration::from_secs(60), resp.text())
+                .await
+                .map_err(|_| SynoError::network("Upload response timeout"))?
+                .map_err(|e| SynoError::network(format!("Upload response error: {}", redact_sid(&e.to_string()))))?;
+            Ok::<(u16, String), SynoError>((status, text))
+        };
+
+        let watchdog_fut = async {
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let idle = now_secs() - last_activity.load(Ordering::Relaxed);
+                let limit = if body_done.load(Ordering::Relaxed) { 90 } else { 45 };
+                if idle >= limit {
+                    return;
+                }
+            }
+        };
+
+        let (status, text) = tokio::select! {
+            res = req_fut => res?,
+            _ = watchdog_fut => return Err(SynoError::network("Upload stalled (timeout)")),
+        };
         let json: Value = serde_json::from_str(&text).map_err(|_| {
             let preview: String = text.chars().take(300).collect();
             SynoError::network(format!("Upload unexpected response ({status}): {preview}"))
@@ -1100,6 +1185,40 @@ impl SessionManager {
         Ok(client)
     }
 
+    pub async fn prefer_lan_if_needed(&self) {
+        let (qc_id, route, cur_url) = {
+            let guard = self.session.read().await;
+            let Some(s) = guard.as_ref() else {
+                return;
+            };
+            if s.sid.is_empty() || s.route == "LAN" {
+                return;
+            }
+            let Some(ref qc) = s.qc_id else {
+                return;
+            };
+            (qc.clone(), s.route.clone(), s.base_url.clone())
+        };
+
+        if let Ok(resolved) = resolve_quick_connect(&self.clients, &qc_id).await {
+            let should_switch = resolved.route == "LAN"
+                || (route == "QuickConnect Relay" && resolved.base_url != cur_url);
+            if should_switch {
+                log_diag(&format!(
+                    "route upgraded from {route} ({cur_url}) to {} ({})",
+                    resolved.route, resolved.base_url
+                ));
+                let mut guard = self.session.write().await;
+                if let Some(s) = guard.as_mut() {
+                    s.base_url = resolved.base_url;
+                    s.route = resolved.route;
+                    save_session_file(s).await;
+                }
+                *self.api_info_cache.write().await = None;
+            }
+        }
+    }
+
     pub async fn with_client<F, Fut, T>(&self, mut f: F) -> Result<T, SynoError>
     where
         F: FnMut(SynologyClient) -> Fut,
@@ -1107,6 +1226,7 @@ impl SessionManager {
     {
         let mut last_err = SynoError::http(401, "Not logged in");
         for attempt in 0..3u64 {
+            let mut candidate_route: Option<RouteResult> = None;
             if attempt > 0 {
                 let qc_id = self
                     .session
@@ -1120,15 +1240,10 @@ impl SessionManager {
                 tokio::time::sleep(Duration::from_millis(800 * attempt)).await;
                 match resolve_quick_connect(&self.clients, &qc_id).await {
                     Ok(route) => {
-                        let mut guard = self.session.write().await;
-                        if let Some(s) = guard.as_mut() {
-                            s.base_url = route.base_url;
-                            s.route = route.route;
-                            save_session_file(s).await;
-                        }
-                        *self.api_info_cache.write().await = None;
+                        candidate_route = Some(route);
                     }
                     Err(e) => {
+                        log_diag(&format!("with_client attempt {attempt} resolve err: {}", e.message));
                         last_err = e;
                         continue;
                     }
@@ -1136,12 +1251,20 @@ impl SessionManager {
             }
 
             let mut client = self.make_client().await?;
+            if let Some(ref route) = candidate_route {
+                if client.base_url != route.base_url {
+                    client.base_url = route.base_url.clone();
+                    client.api_info.clear();
+                }
+            }
+
             let need_info = {
                 let cache = self.api_info_cache.read().await;
                 cache.as_ref().map(|(u, _)| u != &client.base_url).unwrap_or(true)
             };
             if need_info {
                 if let Err(e) = client.load_api_info().await {
+                    log_diag(&format!("with_client attempt {attempt} load_api_info err: {}", e.message));
                     last_err = e;
                     if !last_err.is_network_retryable() {
                         if last_err.is_fatal_auth() {
@@ -1158,7 +1281,17 @@ impl SessionManager {
             }
 
             match f(client).await {
-                Ok(val) => return Ok(val),
+                Ok(val) => {
+                    if let Some(route) = candidate_route {
+                        let mut guard = self.session.write().await;
+                        if let Some(s) = guard.as_mut() {
+                            s.base_url = route.base_url;
+                            s.route = route.route;
+                            save_session_file(s).await;
+                        }
+                    }
+                    return Ok(val);
+                }
                 Err(e) => {
                     log_diag(&format!("with_client attempt {attempt} err: {}", e.message));
                     if e.is_fatal_auth() {
@@ -1169,6 +1302,18 @@ impl SessionManager {
                     if e.syno_code == Some(105) {
                         return Err(SynoError::http(403, e.message));
                     }
+                    // Route itself worked (DSM responded with a file/API error), so persist upgraded route.
+                    if !e.is_network_retryable() {
+                        if let Some(route) = candidate_route {
+                            let mut guard = self.session.write().await;
+                            if let Some(s) = guard.as_mut() {
+                                s.base_url = route.base_url;
+                                s.route = route.route;
+                                save_session_file(s).await;
+                            }
+                        }
+                        return Err(e);
+                    }
                     let has_qc = self
                         .session
                         .read()
@@ -1176,7 +1321,7 @@ impl SessionManager {
                         .as_ref()
                         .and_then(|s| s.qc_id.as_ref())
                         .is_some();
-                    if !e.is_network_retryable() || !has_qc {
+                    if !has_qc {
                         return Err(e);
                     }
                     last_err = e;
@@ -1190,6 +1335,21 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_redact_sid_and_error_codes() {
+        let raw = "Request error (https://192.168.2.47:52439/webapi/entry.cgi?api=SYNO.FileStation.List&_sid=SECRET123&limit=1000): fail";
+        let red = redact_sid(raw);
+        assert!(!red.contains("SECRET123"));
+        assert!(red.contains("_sid=***&limit=1000"));
+
+        let err = SynoError::api(Some(418), "SYNO.FileStation.Upload");
+        assert!(err.message.contains("Illegal name or path"));
+        assert!(!err.is_network_retryable());
+        assert!(SynoError::network("timeout").is_network_retryable());
+        assert!(SynoError::http(502, "bad gateway").is_network_retryable());
+        assert!(!SynoError::http(500, "disk full").is_network_retryable());
+    }
 
     #[tokio::test]
     #[ignore]
