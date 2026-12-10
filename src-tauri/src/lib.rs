@@ -27,6 +27,7 @@ pub fn run() {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))

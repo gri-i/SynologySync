@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>NAS Drive использует локальную сеть для прямого подключения к вашему Synology NAS.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>NAS Drive нужен доступ к папке «Рабочий стол» для синхронизации выбранных файлов с Synology NAS.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>NAS Drive нужен доступ к папке «Документы» для синхронизации выбранных файлов с Synology NAS.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>NAS Drive нужен доступ к папке «Загрузки» для синхронизации выбранных файлов с Synology NAS.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>NAS Drive нужен доступ к съёмным томам для синхронизации выбранных папок с Synology NAS.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>NAS Drive нужен доступ к сетевым томам для синхронизации выбранных папок с Synology NAS.</string>
+</dict>
+</plist>

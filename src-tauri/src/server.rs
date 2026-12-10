@@ -489,6 +489,49 @@ async fn api_unshare(
     Ok(json_no_store(json!({ "ok": true })))
 }
 
+#[derive(Deserialize, Default)]
+struct PickNativeBody {
+    #[serde(default)]
+    initial: String,
+}
+
+async fn api_fs_pick_native(
+    State(st): State<AppState>,
+    Json(body): Json<PickNativeBody>,
+) -> Result<Response, ApiErr> {
+    let app = st.app_handle.clone();
+    let initial = body.initial;
+    let picked = tokio::task::spawn_blocking(move || {
+        use tauri::Manager;
+        use tauri_plugin_dialog::DialogExt;
+
+        let mut dlg = app.dialog().file().set_title("Выберите папку");
+        if let Some(win) = app.get_webview_window("main") {
+            dlg = dlg.set_parent(&win);
+        }
+        let trimmed = initial.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() {
+                dlg = dlg.set_directory(&p);
+            }
+        }
+        dlg.blocking_pick_folder()
+            .and_then(|fp| fp.into_path().ok())
+            .map(|p| {
+                let s = p.to_string_lossy().to_string();
+                s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+            })
+    })
+    .await
+    .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Ошибка диалога: {e}")))?;
+
+    Ok(json_no_store(json!({
+        "path": picked,
+        "cancelled": picked.is_none()
+    })))
+}
+
 async fn api_fs_list(Query(q): Query<HashMap<String, String>>) -> Result<Response, ApiErr> {
     let p = q.get("path").cloned().unwrap_or_default();
     let home = std::env::var("USERPROFILE")
@@ -982,6 +1025,7 @@ pub async fn start_server(state: AppState) -> Result<u16, String> {
         .route("/api/links", get(api_links))
         .route("/api/unshare", post(api_unshare))
         .route("/api/fs/list", get(api_fs_list))
+        .route("/api/fs/pick-native", post(api_fs_pick_native))
         .route("/api/sync", get(api_sync_list))
         .route("/api/sync/log", get(api_sync_log))
         .route("/api/sync/save", post(api_sync_save))

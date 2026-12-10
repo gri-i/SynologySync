@@ -581,6 +581,7 @@ fn launch_installer(dmg_path: &Path) -> Result<bool, String> {
 pid="$1"; src="$2"; dst="$3"; mnt="$4"; dmg="$5"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
 if rm -rf "$dst" && ditto "$src" "$dst"; then
+  xattr -dr com.apple.quarantine "$dst" 2>/dev/null || true
   hdiutil detach "$mnt" -quiet || true
   rm -f "$dmg" || true
   open -n "$dst"

@@ -519,7 +519,18 @@ function openPick(kind, target, initialPath) {
   pickKind = kind; pickTarget = target; $('pickTitle').textContent = kind === 'local' ? 'Папка на компьютере' : 'Папка на NAS';
   $('pickDlg').showModal(); pickLoad(initialPath !== undefined ? initialPath : (target?.value || ''));
 }
-$('pickLocal').onclick = () => openPick('local', $('eLocal'));
+$('pickLocal').onclick = async () => {
+  const btn = $('pickLocal');
+  btn.disabled = true;
+  try {
+    const d = await post('/api/fs/pick-native', { initial: $('eLocal').value.trim() });
+    if (d && d.path) $('eLocal').value = d.path;
+  } catch {
+    openPick('local', $('eLocal'));
+  } finally {
+    btn.disabled = false;
+  }
+};
 $('pickRemote').onclick = () => openPick('remote', $('eRemote'));
 $('pickCancel').onclick = () => $('pickDlg').close();
 $('pickOk').onclick = () => {
