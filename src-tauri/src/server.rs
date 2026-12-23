@@ -6,6 +6,7 @@ use crate::synology::{
     SessionData, SessionManager, SynoError, SynologyClient,
 };
 use crate::updater::UpdateManager;
+use crate::uploads::UploadManager;
 use axum::{
     body::Body,
     extract::{Query, Request, State},
@@ -31,6 +32,7 @@ pub struct AppState {
     pub session_mgr: SessionManager,
     pub sync_mgr: SyncManager,
     pub download_mgr: DownloadManager,
+    pub upload_mgr: UploadManager,
     pub update_mgr: UpdateManager,
     pub app_handle: tauri::AppHandle,
     pub on_autostart_changed: Arc<dyn Fn(bool) + Send + Sync>,
@@ -1011,6 +1013,88 @@ async fn api_downloads_open_dir(State(st): State<AppState>) -> Result<Response, 
     Ok(json_no_store(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+struct MkdirBody {
+    parent: String,
+    name: String,
+}
+
+async fn api_mkdir(
+    State(st): State<AppState>,
+    Json(body): Json<MkdirBody>,
+) -> Result<Response, ApiErr> {
+    let parent = body.parent.trim().trim_end_matches('/').to_string();
+    if !parent.starts_with('/') || parent.len() < 2 {
+        return Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            "Откройте общую папку, чтобы создать подпапку",
+        ));
+    }
+    let name = body.name.trim().to_string();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().any(|c| matches!(c, '/' | '\\' | '\0') || c.is_control())
+    {
+        return Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            "Некорректное имя папки",
+        ));
+    }
+
+    let val = st
+        .session_mgr
+        .with_client(|mut c| {
+            let p = parent.clone();
+            let n = name.clone();
+            async move { c.create_folder(&p, &n, false).await }
+        })
+        .await?;
+
+    Ok(json_no_store(json!({
+        "ok": true,
+        "path": format!("{parent}/{name}"),
+        "data": val
+    })))
+}
+
+#[derive(Deserialize)]
+struct UploadPathsBody {
+    dir: String,
+    paths: Vec<String>,
+}
+
+async fn api_upload_paths(
+    State(st): State<AppState>,
+    Json(body): Json<UploadPathsBody>,
+) -> Result<Response, ApiErr> {
+    let status = st
+        .upload_mgr
+        .enqueue_paths(body.dir, body.paths)
+        .await
+        .map_err(|e| {
+            let code = if e == "Требуется вход" {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            ApiErr::new(code, e)
+        })?;
+    Ok(json_no_store(
+        serde_json::to_value(status).unwrap_or_else(|_| json!({})),
+    ))
+}
+
+async fn api_uploads_status(State(st): State<AppState>) -> Response {
+    let status = st.upload_mgr.status().await;
+    json_no_store(serde_json::to_value(status).unwrap_or_else(|_| json!({})))
+}
+
+async fn api_uploads_cancel(State(st): State<AppState>) -> Response {
+    st.upload_mgr.cancel().await;
+    json_no_store(json!({ "ok": true }))
+}
+
 pub async fn start_server(state: AppState) -> Result<u16, String> {
     let app = Router::new()
         .route("/", get(serve_index))
@@ -1021,6 +1105,10 @@ pub async fn start_server(state: AppState) -> Result<u16, String> {
         .route("/api/search", get(api_search))
         .route("/api/download", get(api_download))
         .route("/api/upload", post(api_upload))
+        .route("/api/upload-paths", post(api_upload_paths))
+        .route("/api/uploads/status", get(api_uploads_status))
+        .route("/api/uploads/cancel", post(api_uploads_cancel))
+        .route("/api/mkdir", post(api_mkdir))
         .route("/api/share", post(api_share))
         .route("/api/links", get(api_links))
         .route("/api/unshare", post(api_unshare))

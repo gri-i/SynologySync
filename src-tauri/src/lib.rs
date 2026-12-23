@@ -4,16 +4,18 @@ mod server;
 mod sync;
 mod synology;
 mod updater;
+mod uploads;
 
 use crate::downloads::DownloadManager;
 use crate::server::{start_server, AppState};
 use crate::sync::SyncManager;
 use crate::synology::{HttpClients, SessionManager};
 use crate::updater::UpdateManager;
+use crate::uploads::UploadManager;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -88,10 +90,12 @@ pub fn run() {
                 let session_mgr = SessionManager::init(clients).await;
                 let sync_mgr = SyncManager::init(session_mgr.clone()).await;
                 let download_mgr = DownloadManager::init(session_mgr.clone()).await;
+                let upload_mgr = UploadManager::new(session_mgr.clone());
                 let state = AppState {
                     session_mgr: session_mgr.clone(),
                     sync_mgr: sync_mgr.clone(),
                     download_mgr: download_mgr.clone(),
+                    upload_mgr,
                     update_mgr: update_mgr_srv,
                     app_handle,
                     on_autostart_changed: Arc::new(move |enabled| {
@@ -231,11 +235,37 @@ pub fn run() {
                 .build()?;
 
             let win_clone = win.clone();
-            win.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            win.on_window_event(move |event| match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = win_clone.hide();
                 }
+                WindowEvent::DragDrop(ev) => match ev {
+                    DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
+                        let _ = win_clone
+                            .eval("window.onNativeDragEnter && window.onNativeDragEnter()");
+                    }
+                    DragDropEvent::Leave => {
+                        let _ = win_clone
+                            .eval("window.onNativeDragLeave && window.onNativeDragLeave()");
+                    }
+                    DragDropEvent::Drop { paths, .. } => {
+                        let strs: Vec<String> = paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect();
+                        if let Ok(json) = serde_json::to_string(&strs) {
+                            let safe = json
+                                .replace('\u{2028}', "\\u2028")
+                                .replace('\u{2029}', "\\u2029");
+                            let _ = win_clone.eval(&format!(
+                                "window.onNativeDrop && window.onNativeDrop({safe})"
+                            ));
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
             });
 
             Ok(())

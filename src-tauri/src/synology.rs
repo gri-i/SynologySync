@@ -44,6 +44,8 @@ fn syno_error_desc(code: i64) -> &'static str {
         419 => "Illegal file name",
         420 => "Illegal file name on FAT file system",
         421 => "Device or resource busy",
+        1100 => "Failed to create folder (already exists or permission denied)",
+        1101 => "Number of folders exceeds system limit",
         _ => "API error",
     }
 }
@@ -561,6 +563,7 @@ impl SynologyClient {
             "SYNO.FileStation.Search",
             "SYNO.FileStation.Download",
             "SYNO.FileStation.Upload",
+            "SYNO.FileStation.CreateFolder",
             "SYNO.FileStation.Sharing",
         ]
         .join(",");
@@ -627,11 +630,15 @@ impl SynologyClient {
         if data.get("success").and_then(|v| v.as_bool()) == Some(true) {
             return Ok(data.get("data").cloned().unwrap_or(Value::Null));
         }
-        let code = data
-            .get("error")
-            .and_then(|e| e.get("code"))
+        let err_obj = data.get("error");
+        let outer_code = err_obj.and_then(|e| e.get("code")).and_then(|c| c.as_i64());
+        let inner_code = err_obj
+            .and_then(|e| e.get("errors"))
+            .and_then(|arr| arr.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("code"))
             .and_then(|c| c.as_i64());
-        Err(SynoError::api(code, context))
+        Err(SynoError::api(inner_code.or(outer_code), context))
     }
 
     pub async fn call_api(
@@ -773,6 +780,32 @@ impl SynologyClient {
                 ("additional", r#"["size","time","type"]"#.to_string()),
             ],
             false,
+            2,
+        )
+        .await
+    }
+
+    pub async fn create_folder(
+        &mut self,
+        folder_path: &str,
+        name: &str,
+        force_parent: bool,
+    ) -> Result<Value, SynoError> {
+        let folder_json =
+            serde_json::to_string(&vec![folder_path]).unwrap_or_else(|_| "[]".into());
+        let name_json = serde_json::to_string(&vec![name]).unwrap_or_else(|_| "[]".into());
+        self.call_api(
+            "SYNO.FileStation.CreateFolder",
+            "create",
+            vec![
+                ("folder_path", folder_json),
+                ("name", name_json),
+                (
+                    "force_parent",
+                    if force_parent { "true" } else { "false" }.to_string(),
+                ),
+            ],
+            true,
             2,
         )
         .await
